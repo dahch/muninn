@@ -14,6 +14,17 @@ export type CodeSymbolKind =
   | "constant"
   | "field"
   | "macro"
+  | "resource"
+  | "data"
+  | "variable"
+  | "output"
+  | "locals"
+  | "workflow"
+  | "job"
+  | "step"
+  | "service"
+  | "stage"
+  | "target"
   | "unknown";
 
 export type CodeEdgeKind =

@@ -14,6 +14,13 @@ import {
   isGeneratedFile,
   isTestFile,
 } from "./languages.js";
+import { collectDoc, makeBuilder, MAX_SIGNATURE } from "./extract-util.js";
+import {
+  extractDockerfile,
+  extractHcl,
+  extractMakefile,
+  extractYaml,
+} from "./structures.js";
 import type {
   CodeEdgeKind,
   CodeSymbolKind,
@@ -24,49 +31,6 @@ import type {
 
 const MAX_SYMBOLS_PER_FILE = 4_000;
 const MAX_EDGES_PER_FILE = 4_000;
-const MAX_SIGNATURE = 240;
-
-function collectDoc(rawLines: string[], startLine: number): string | null {
-  const docs: string[] = [];
-  for (let index = startLine - 2; index >= 0 && docs.length < 12; index--) {
-    const line = rawLines[index]?.trim() ?? "";
-    if (line.length === 0) {
-      if (docs.length > 0) break;
-      continue;
-    }
-    if (
-      line.startsWith("//") ||
-      line.startsWith("#") ||
-      line.startsWith("*") ||
-      line.startsWith("/*") ||
-      line.startsWith("--") ||
-      line.startsWith('"""') ||
-      line.startsWith("'''")
-    ) {
-      docs.unshift(line.replace(/^\/\*\*?|^\/\/\/?|^\*\s?|^#\s?|^--\s?/g, "").trim());
-      continue;
-    }
-    break;
-  }
-  const doc = docs.filter(Boolean).join(" ").trim();
-  return doc ? doc.slice(0, 500) : null;
-}
-
-function makeBuilder(filePath: string) {
-  const used = new Set<string>();
-  function qualify(symbol: ExtractedSymbol): string {
-    const base = `${filePath}::${symbol.parentName ? `${symbol.parentName}.` : ""}${symbol.name}`;
-    let candidate = base;
-    let suffix = 2;
-    while (used.has(candidate)) {
-      candidate = `${base}@${symbol.startLine}#${suffix}`;
-      suffix += 1;
-    }
-    used.add(candidate);
-    return candidate;
-  }
-  return { qualify };
-}
 
 // ---------------------------------------------------------------------------
 // Tier A — TypeScript / JavaScript
@@ -627,10 +591,28 @@ export function extractFile(
   sourceText: string
 ): ExtractedFile {
   const language = detectLanguage(filePath);
-  const extracted =
-    language === "typescript" || language === "javascript"
-      ? extractTypeScript(filePath, sourceText)
-      : extractHeuristic(filePath, sourceText);
+  let extracted: ExtractedFile;
+  switch (language) {
+    case "typescript":
+    case "javascript":
+      extracted = extractTypeScript(filePath, sourceText);
+      break;
+    case "terraform":
+    case "hcl":
+      extracted = extractHcl(filePath, sourceText);
+      break;
+    case "yaml":
+      extracted = extractYaml(filePath, sourceText);
+      break;
+    case "dockerfile":
+      extracted = extractDockerfile(filePath, sourceText);
+      break;
+    case "make":
+      extracted = extractMakefile(filePath, sourceText);
+      break;
+    default:
+      extracted = extractHeuristic(filePath, sourceText);
+  }
   if (isGeneratedFile(filePath)) {
     // Generated files are indexed (agents still ask about them) but flagged.
     return { ...extracted, language: extracted.language };

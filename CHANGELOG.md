@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Structural Tier C for configuration languages.** Terraform/HCL, YAML, Dockerfile/Containerfile
+  and Makefile are now part of the code graph without new dependencies. Terraform resources, data
+  sources, variables, outputs, modules and locals keep their `source` and reference edges; YAML is
+  classified by content into GitHub Actions (workflow, jobs, relevant steps, `needs` and `uses`),
+  Kubernetes (namespaced resources), Docker Compose (services and `depends_on`) or generic
+  top-level fields; Docker build stages keep `COPY --from` links; Make targets keep their
+  prerequisites and `include` directives. Every extracted edge stays labelled `heuristic`, and
+  `INDEXER_VERSION` moves to 3 so existing graphs re-index once.
+
 ## 0.5.0
 
 Muninn 0.5.0 (2026-11-27) is about **finding the memory you already have** and **trusting the graph you query**.

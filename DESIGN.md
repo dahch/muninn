@@ -1354,8 +1354,11 @@ identity, before decisions, so budget truncation protects continuity first.
    with spans, imports, heritage and call sites; Tier B lazily loads `web-tree-sitter` and a WASM
    grammar from `@vscode/tree-sitter-wasm` for Python, Go, Rust, Java, C/C++, C#, Ruby, PHP and Bash,
    extracting definitions, imports and calls from the AST; Tier C runs per-language regex tables when
-   the pack is missing or `MUNINN_TREESITTER=0`. The indexer is async so the WASM parser initialises
-   once and every file reuses it.
+   the pack is missing or `MUNINN_TREESITTER=0`. Configuration formats have their own dependency-free
+   structural Tier C extractors (`graph/structures.ts`): HCL keeps brace/comment/heredoc state,
+   YAML classifies GitHub Actions, Kubernetes, Docker Compose and generic documents by content,
+   Dockerfile joins continuations and Makefile joins rule lines. The indexer is async so the WASM
+   parser initialises once and every file reuses it.
    Every symbol gets a canonical `<file>::<Class.method>` qualified name (duplicates get a line
    suffix); every edge carries confidence.
 4. **Write and resolve** (one transaction): replace the changed file's rows, insert symbol ids,
@@ -1379,6 +1382,13 @@ optional pack still produces a useful graph, and its limits are deliberate rathe
   (`if`, `for`, `return`, common print/definition keywords), and are attributed to the last
   declaration at a shallower indentation. Resolution is name-only: same file first, then a
   project-unique name; duplicates become `ambiguous` and unknown names `unresolved`.
+- Configuration formats use structural parsers instead of the regex table: Terraform/HCL yields
+  `resource`, `data`, `variable`, `output`, `module` and `locals` symbols plus `source` imports and
+  cross-resource references; YAML yields workflow/job/step (`needs`, `uses`), namespaced Kubernetes
+  resources, Compose services (`depends_on`) or generic top-level fields; Dockerfile yields stages
+  and `--from` references; Makefile yields targets, prerequisites and `include` imports. The
+  relations the format declares become edges, but name resolution is still project-wide, so every
+  edge keeps `confidence: "heuristic"` and unresolved targets stay name-only.
 - Work is bounded at 4,000 symbols and 4,000 edges per file, and the scan is deterministic
   (identical bytes produce identical rows).
 - Every fallback edge keeps `confidence: "heuristic"`; consumers must not present it as a verified

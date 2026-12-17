@@ -125,8 +125,10 @@ tree-sitter pack sit on top of the same store and never change this contract.
   the top of a bounded session brief (8k chars by default), so a new agent starts where the last
   one stopped without reading the repository.
 - **A graph you can trust.** Derived, incremental and content-addressed. TypeScript/JavaScript use
-  the Compiler API; ten more languages use optional tree-sitter WASM grammars and a deterministic
-  heuristic fallback covers everything else, so no project is a blank graph. Every edge carries
+  the Compiler API; ten more languages use optional tree-sitter WASM grammars, dedicated structural
+  parsers cover Terraform/HCL, YAML (GitHub Actions, Kubernetes, Docker Compose), Dockerfile and
+  Makefile, and a deterministic heuristic fallback covers everything else, so no project is a blank
+  graph. Every edge carries
   confidence and resolution. Freshness is reported, not assumed: the brief, `muninn_project status`
   and `muninn doctor` say when the graph is stale, and the MCP server refreshes it incrementally
   (debounced, bounded, `MUNINN_AUTO_INDEX=0` to disable) before answering graph questions.
@@ -157,7 +159,8 @@ tree-sitter pack sit on top of the same store and never change this contract.
   `muninn_graph tests <file>` reports the tests affected by a change. TypeScript and
   JavaScript are parsed with the Compiler API; other languages use optional tree-sitter WASM
   grammars (Python, Go, Rust, Java, C, C++, C#, Ruby, PHP, Bash) when `web-tree-sitter` and
-  `@vscode/tree-sitter-wasm` are installed, and a deterministic heuristic scan otherwise — so no
+  `@vscode/tree-sitter-wasm` are installed, Terraform/HCL, YAML, Dockerfile and Makefile use
+  dependency-free structural parsers, and a deterministic heuristic scan covers the rest — so no
   project is a blank graph and the index never requires the optional pack. Indexing is incremental
   and content-addressed.
 - **Graph-aware recovery** — `MemoryService.neighbors` traverses stored dependency edges in both
@@ -442,6 +445,11 @@ The graph never hides its fidelity: every symbol records its line span and every
 
 In practice:
 
+- **Configuration formats are structural, not regex guesses.** Terraform/HCL blocks, YAML
+  classification (GitHub Actions, Kubernetes, Docker Compose), Dockerfile stages and Makefile
+  targets are parsed by dedicated dependency-free extractors. They recover the relations the format
+  declares (`source`, `needs`, `uses`, `depends_on`, `COPY --from`, prerequisites), but every edge
+  is still `heuristic`: name resolution is project-wide, not a Terraform or YAML evaluator.
 - **Symbols and imports** are dependable for straightforward module/class code. A Python file
   with `class CounterService`, three `def`s and `from app.store import CounterStore` yields the
   class, the functions and one resolved import; `.config` stays `external` when no file matches.

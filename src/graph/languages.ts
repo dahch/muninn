@@ -49,6 +49,12 @@ export const LANGUAGE_BY_EXTENSION: Record<string, string> = {
   ".svelte": "svelte",
   ".astro": "astro",
   ".sql": "sql",
+  ".tf": "terraform",
+  ".tfvars": "terraform",
+  ".hcl": "hcl",
+  ".yml": "yaml",
+  ".yaml": "yaml",
+  ".mk": "make",
 };
 
 export const SUPPORTED_EXTENSIONS = new Set(Object.keys(LANGUAGE_BY_EXTENSION));
@@ -81,8 +87,31 @@ export const DEFAULT_EXCLUDED_DIRS = new Set([
   "obj",
 ]);
 
+/** Filenames without a meaningful extension that carry a known structure. */
+function languageByFilename(filePath: string): string | null {
+  const base = path.basename(filePath).toLowerCase();
+  if (
+    base === "dockerfile" ||
+    base.startsWith("dockerfile.") ||
+    base.endsWith(".dockerfile") ||
+    base === "containerfile" ||
+    base.startsWith("containerfile.") ||
+    base.endsWith(".containerfile")
+  ) {
+    return "dockerfile";
+  }
+  if (base === "makefile" || base === "gnumakefile" || base === "bsdmakefile") {
+    return "make";
+  }
+  return null;
+}
+
 export function detectLanguage(filePath: string): string | null {
-  return LANGUAGE_BY_EXTENSION[path.extname(filePath).toLowerCase()] ?? null;
+  return (
+    languageByFilename(filePath) ??
+    LANGUAGE_BY_EXTENSION[path.extname(filePath).toLowerCase()] ??
+    null
+  );
 }
 
 export function normalizePath(filePath: string): string {
