@@ -27,6 +27,7 @@ import { handleRestoreCommand, handleSnapshotCommand } from "./commands/snapshot
 import { handleHookCommand } from "./commands/hook.js";
 import { handleHooksCommand } from "./commands/hooks.js";
 import { handleTimelineCommand } from "./commands/timeline.js";
+import { handleTuiCommand } from "./commands/tui.js";
 
 export const VERSION = "0.5.0";
 
@@ -65,6 +66,7 @@ const BOOLEAN_FLAGS = new Set([
   "--no-portable",
   "--no-rules",
   "--list",
+  "--no-color",
 ]);
 
 /**
@@ -122,6 +124,8 @@ Usage:
   muninn memory handoff [status|--goal <t> --state <s>|--close]
   muninn timeline [--type observation|handoff|supersession|all]
         [--scope project|global|all] [--order asc|desc] [--limit <n>] [--json]
+  muninn tui [--project <path>] [--db <path>] [--no-color]
+  muninn tui --script "j,enter,h,q" [--project <path>] [--db <path>]
   muninn seed [--project <path>] [--dry-run] [--json]
   muninn index [--project <path>] [--full] [--watch] [--json] [--max-files <n>] [--no-treesitter]
   muninn graph <relation> <symbol|file> [--depth <n>] [--limit <n>] [--json]
@@ -146,6 +150,7 @@ Commands:
   memory   query and manage the persistent codebase memory (init, save, list, search,
            sync, index, brief, handoff)
   timeline derive chronological activity from observations, handoffs and supersessions
+  tui      inspect memory, history, timeline and help in an interactive terminal
   seed     bootstrap memory from README, ADRs, manifests and the directory tree
   index    build or refresh the incremental code graph
   graph    query the code graph (search, node, callers, callees, impact, cycles, tests)
@@ -211,6 +216,13 @@ export async function main(argv: string[]): Promise<void> {
 
   if (command === "timeline") {
     await handleTimelineCommand(
+      args as Record<string, string | boolean | undefined>
+    );
+    return;
+  }
+
+  if (command === "tui") {
+    await handleTuiCommand(
       args as Record<string, string | boolean | undefined>
     );
     return;
