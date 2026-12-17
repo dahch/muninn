@@ -141,7 +141,7 @@ Usage:
   muninn project rename <name> [--project <path>]
   muninn project forget <uid|path> [--purge --force]
   muninn migrate [--from <db>] [--scan <dir>] [--dry-run] [--json]
-  muninn check [files...] [--project <path>]
+  muninn check [files...] [--project <path>] [--tsconfig <path>]
   muninn mcp run [--db <path>] [--project <path>]
   muninn setup [--list] [--agent <id|all|id,id>] [--project <path>] [--home <path>]
                [--portable|--no-portable] [--no-rules] [--force] [--dry-run] [--status]

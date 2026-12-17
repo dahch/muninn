@@ -25,6 +25,7 @@ const ADVERTISED_ALIASES = new Set([
   "supersedes_key",
   "supersedes_topic_key",
   "include_superseded",
+  "config_file",
 ]);
 
 function shorten(text: string): string {

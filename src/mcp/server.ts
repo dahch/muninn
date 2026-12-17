@@ -641,6 +641,26 @@ export const MuninnVerifyContractSchema = z.object({
     .trim()
     .nullish()
     .describe("Optional project root directory (snake_case)"),
+  configFile: z
+    .string()
+    .trim()
+    .max(4096)
+    .nullish()
+    .describe(
+      "Optional explicit tsconfig path (relative to the project root or absolute inside it)"
+    ),
+  tsconfig: z
+    .string()
+    .trim()
+    .max(4096)
+    .nullish()
+    .describe("Alias of configFile"),
+  config_file: z
+    .string()
+    .trim()
+    .max(4096)
+    .nullish()
+    .describe("Alias of configFile (snake_case)"),
 });
 
 export type MuninnVerifyContractInput = z.infer<
@@ -968,7 +988,9 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
         }
         targetRoot = resolved;
       }
-      return verifyTypeScriptContracts(targetRoot, input.files ?? undefined);
+      return verifyTypeScriptContracts(targetRoot, input.files ?? undefined, {
+        configFile: input.configFile ?? input.tsconfig ?? null,
+      });
     },
   },
 };
@@ -1120,6 +1142,18 @@ export function normalizeArgs(
     normalized.projectRoot === undefined
   ) {
     normalized.projectRoot = normalized.project_root;
+  }
+  if (
+    normalized.tsconfig !== undefined &&
+    normalized.configFile === undefined
+  ) {
+    normalized.configFile = normalized.tsconfig;
+  }
+  if (
+    normalized.config_file !== undefined &&
+    normalized.configFile === undefined
+  ) {
+    normalized.configFile = normalized.config_file;
   }
   if (
     normalized.supersedes_key !== undefined &&
