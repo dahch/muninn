@@ -12,6 +12,27 @@
   top-level fields; Docker build stages keep `COPY --from` links; Make targets keep their
   prerequisites and `include` directives. Every extracted edge stays labelled `heuristic`, and
   `INDEXER_VERSION` moves to 3 so existing graphs re-index once.
+- **Append-only versioned memory.** Observations now form explicit version chains. Writing a second
+  active entry for the same topic key (within the same category and project/scope) is rejected until
+  the caller supplies `supersedes` (CLI `--supersedes <key>`, MCP `supersedes`). A supersession keeps
+  the previous row intact as `superseded`, records `superseded_by` on it and `supersedes` on the new
+  active row, and validates that the key has an active entry. `muninn memory save` and
+  `muninn memory list` expose the write/read surface; default listings return only current entries
+  and label them `(current)`, while `memory list --history <key>` renders the whole chain oldest
+  first with both links. Schema v6 adds `observations.supersedes` and
+  `idx_observations_topic_status`; existing rows keep their state and active entries stay current.
+- **Derived timeline.** `muninn timeline` and `MemoryService.getTimeline` build a chronological feed
+  from observations, handoffs and supersession links (`updated_at` + `superseded_by`), with
+  `--type`, `--scope`, `--order`, `--limit` and `--json`. It creates no table and works on existing
+  databases.
+
+### Changed
+
+- **A duplicate active topic key no longer succeeds silently.** Saving another entry with a key that
+  already has an active row in the same category and project fails with an actionable error naming
+  `--supersedes <key>` and `--history <key>`. Superseding a missing or already-superseded key also
+  fails instead of being ignored. Existing databases with legacy duplicate active rows keep working
+  and can retire them with one explicit supersession; every row remains in history.
 
 ## 0.5.0
 

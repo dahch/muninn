@@ -86,7 +86,7 @@ db.pragma("recursive_triggers = ON");
 
 If pragma initialization or DDL execution throws an exception, `getDatabase` immediately closes the database handle before re-throwing, ensuring no leaked file descriptors or locks.
 
-After the DDL runs, `getDatabase` inspects `PRAGMA table_info(observations)` and adds only the missing lifecycle columns with `ALTER TABLE` (`status` defaulting to `active`, and nullable `superseded_by`). The migration is idempotent and never recreates tables or changes the existing FTS triggers.
+After the DDL runs, `getDatabase` inspects `PRAGMA table_info(observations)` and adds only the missing lifecycle columns with `ALTER TABLE` (`status` defaulting to `active`, nullable `superseded_by`, and nullable `supersedes`). The migration is idempotent, never recreates tables, changes existing FTS triggers, or rewrites a row's lifecycle state; existing active rows remain current.
 
 ### Read-Only Access for Session Bootstrap
 
@@ -127,6 +127,7 @@ erDiagram
         text content
         text topic_key
         text status
+        text supersedes
         text superseded_by
         datetime created_at
         datetime updated_at
@@ -167,9 +168,9 @@ erDiagram
    - `project_id TEXT NOT NULL` with `FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE`.
    - `category TEXT NOT NULL` constrained by `CHECK(category IN ('decision', 'convention', 'discovery', 'bugfix', 'architecture'))`.
    - `title TEXT NOT NULL`, `content TEXT NOT NULL`, `topic_key TEXT`.
-   - `status TEXT NOT NULL DEFAULT 'active'` constrained to `active` or `superseded`, plus nullable `superseded_by TEXT` linking to the replacing observation.
-   - Timestamps `created_at` and `updated_at`.
-   - Indexes: `idx_observations_project_id`, `idx_observations_updated_at`, and `idx_observations_project_updated ON observations(project_id, updated_at DESC, created_at DESC)`.
+   - `status TEXT NOT NULL DEFAULT 'active'` constrained to `active` or `superseded`, nullable `superseded_by TEXT` linking to the replacing observation, and nullable `supersedes TEXT` linking to the direct predecessor. The pair makes every version chain readable in both directions; legacy rows may have only `superseded_by`.
+   - Timestamps `created_at` and `updated_at`. The `updated_at` value marks the supersession moment for a retired row.
+   - Indexes: `idx_observations_project_id`, `idx_observations_updated_at`, `idx_observations_project_updated ON observations(project_id, updated_at DESC, created_at DESC)`, and `idx_observations_topic_status ON observations(project_id, category, topic_key, status)` for duplicate detection and history lookup. The last index is created by migration after the lifecycle columns exist so pre-v2 databases still open.
 
 3. **`observations_fts` (SQLite FTS5 Virtual Table)**:
    - External-content FTS5 table indexing `title`, `content`, and `topic_key` referencing `observations` via `content='observations', content_rowid='rowid'`.
@@ -255,7 +256,7 @@ flowchart TD
 
 #### 1. `saveObservation(input: SaveObservationInput): ObservationWithEntities`
 
-Creates a new observation and links code symbols in a single atomic transaction (`db.transaction`). When the new category is `decision` and `supersedesTopicKey` (or `supersedes_topic_key`) is supplied, the same transaction also marks matching active decisions in the same project as `superseded` and sets `superseded_by` to the new observation ID. Other categories, other projects, other topic keys, and already-superseded rows are left unchanged, and the new row never supersedes itself.
+Creates a new observation and links code symbols in a single atomic transaction (`db.transaction`). The memory is append-only: an existing row is never overwritten or deleted. A topic key is unique among active observations of the same category in the same project/scope. Without a supersession request, a duplicate active key is rejected with an error that names `--supersedes <key>` and `--history <key>`. With `supersedes` (aliases `supersedes_key`, `supersedesTopicKey`, `supersedes_topic_key`), the key is validated to have an active entry; missing keys and chains with no active entry fail. The same transaction marks every active row with that key as `superseded`, sets `superseded_by` to the new observation ID, stores the most recent predecessor in the new row's `supersedes`, and inserts the new row as `active`. The new row inherits the key when omitted; a different new key is rejected so one history cannot split into two chains. The new row never supersedes itself.
 
 ```mermaid
 sequenceDiagram
@@ -264,14 +265,22 @@ sequenceDiagram
     participant DB as SQLite DB
     participant T as FTS5 Triggers
 
-    C->>S: saveObservation(category, title, content, topic_key?, supersedesTopicKey?, symbols)
+    C->>S: saveObservation(category, title, content, topic_key?, supersedes?, symbols)
     Note over S: Validate category against VALID_CATEGORIES
     Note over S: Verify title & content are non-empty strings
     S->>DB: BEGIN TRANSACTION
-    S->>DB: INSERT INTO observations (id, project_id, category, title, content, topic_key)
+    opt topic key supplied
+        S->>DB: SELECT active rows WHERE same project, category and topic_key
+        alt supersedes supplied
+            S->>S: Fail if no active row exists (missing or already superseded)
+        else no supersedes supplied
+            S->>S: Fail if an active row exists (duplicate key)
+        end
+    end
+    S->>DB: INSERT INTO observations (..., topic_key, supersedes)
     DB-->>T: obs_ai trigger fires to update observations_fts
-    opt category is decision and supersedesTopicKey supplied
-        S->>DB: UPDATE observations SET status = 'superseded', superseded_by = new id WHERE same project, decision, matching topic key, active, id != new id
+    opt supersedes supplied
+        S->>DB: UPDATE observations SET status = 'superseded', superseded_by = new id WHERE same project, category, topic key, active, id != new id
     end
     loop For each symbol
         Note over S: normalizeSymbol(symbol)
@@ -290,8 +299,8 @@ sequenceDiagram
 - **Category Validation**: Must match one of `VALID_CATEGORIES` (`"decision"`, `"convention"`, `"discovery"`, `"bugfix"`, `"architecture"`). Throws an error for invalid categories.
 - **Symbol Normalization (`normalizeSymbol`)**: Accepts string shorthand (`"src/db.ts::connect"`, `"src/config.ts"`, `"myFunc"`) or structured objects (`{ name, filePath, type, identifier }`). Generates canonical identifiers, resolves file paths, and assigns entity types (`file`, `function`, `class`, `interface`, `module`).
 - **Entity Deduplication**: Identical normalized symbols within the same observation input are deduplicated before insertion.
-- **Transaction Safety**: Insertion of the observation row, any explicit decision supersession, creation of new entities, and linking in `observation_entities` are completely atomic.
-- **Lifecycle Result**: Returned observations expose `status` and `superseded_by` alongside the existing fields.
+- **Transaction Safety**: Insertion of the observation row, duplicate validation, any explicit supersession, creation of new entities, and linking in `observation_entities` are completely atomic.
+- **Lifecycle Result**: Returned observations expose `status`, `supersedes` and `superseded_by` alongside the existing fields. Legacy databases with several active rows for a key can retire all of them with one explicit supersession; every retired row remains in the database.
 
 #### 2. `search(options: SearchOptions): SearchResult[]`
 
@@ -334,6 +343,33 @@ Retrieves recent observations for context window injection:
   - Joins between observations and entities are loaded in batches of at most 500 observation IDs at a time (`WHERE oe.observation_id IN (?, ?, ...)`).
   - This avoids exceeding SQLite host parameter limits (`SQLITE_LIMIT_VARIABLE_NUMBER`) even when requesting up to 500 observations.
 - **Limit Clamping**: Limits are clamped between `1` and `500` (default: `20`).
+
+#### 3a. `listObservations(options?: ListObservationsOptions): ObservationListItem[]`
+
+Lists observations across the project store and, when requested, the global store.
+
+- **Scope**: `project` (default), `global`, or `all`. The project query filters `scope = 'project'`; global rows are read from the cross-project database read-only. A missing or corrupt global store yields no global rows.
+- **Filters**: optional `key` (`topic_key`), `category`, and a bounded limit (default 20, maximum 500).
+- **Lifecycle**: active rows only by default; `includeSuperseded: true` includes both statuses. Every result carries `is_current = (status === 'active')` so a CLI/JSON consumer can label the current entry without re-deriving it.
+- **Ordering**: `updated_at DESC, created_at DESC` with a stable id tie-break across the two stores. Project rows have their linked entities hydrated; global rows carry an empty entity list.
+
+#### 3b. `getObservationHistory(key, options?): ObservationHistory`
+
+Returns the complete chain for one topic key, oldest first.
+
+- **Collect**: seed rows with the key (optionally filtered by category) in `project`, `global`, or both scopes; then follow `supersedes` backwards, `superseded_by` forwards, and reverse links (`WHERE superseded_by = current.id`) to include rows written before the `supersedes` column existed. The walk is bounded at 200 rows.
+- **Links**: each entry returns `supersedes` and `superseded_by`; a missing backward link is derived from the forward link of the predecessor, so legacy chains print completely.
+- **Status**: `is_current` is true only for the active row; previous rows keep `status = 'superseded'` and their original title, body and timestamp.
+- **Order**: `created_at ASC`, then row id, then observation id. An unknown key returns an empty `entries` array.
+
+#### 3c. `getTimeline(options?: TimelineOptions): TimelineEvent[]`
+
+Derives a chronological activity feed without a table of its own.
+
+- **Sources**: project observations (`created_at`), project handoffs (`created_at`), and supersession events (`updated_at` + `superseded_by`) for both record types. Global observations contribute when `scope` is `global` or `all`; handoffs are project-only.
+- **Event**: `{ id, type, source_type, timestamp, scope, summary, title, category, status, key, replaces_id, replaces_title, project_id }`. Summaries are bounded to 160 characters; the origin `id` is always the source record.
+- **Filters**: `type` (`observation`, `handoff`, `supersession`, `all`), `scope` (`project`, `global`, `all`), `order` (`desc` default, `asc`), and `limit` (default 50, maximum 500).
+- **Determinism**: timestamps parse SQLite and ISO forms to epoch milliseconds; equal timestamps fall back to the raw timestamp, id and type. No timeline table or row is written.
 
 #### 4. `linkSymbol(inputOrObsId, symbolArg)`
 
@@ -586,7 +622,7 @@ The exported `MUNINN_TOOLS: Tool[]` array is dynamically generated from `TOOL_RE
 
 | Tool | Schema | Bounds & Validation Constraints | Handler Action |
 |---|---|---|---|
-| `muninn_save` | `MuninnSaveSchema` | - `category`: Enum (`decision`, `convention`, `discovery`, `bugfix`, `architecture`)<br>- `title`: Trimmed string, 1–1,000 chars<br>- `content`: Trimmed string, 1–1,000,000 chars<br>- `topicKey`: Optional trimmed string, max 256 chars<br>- `supersedesTopicKey` / `supersedes_topic_key`: Optional trimmed string, max 256 chars<br>- `symbols`: Optional array, max 500 items (string or `SymbolSchema`) | `service.saveObservation(input)` |
+| `muninn_save` | `MuninnSaveSchema` | - `category`: Enum (`decision`, `convention`, `discovery`, `bugfix`, `architecture`)<br>- `title`: Trimmed string, 1–1,000 chars<br>- `content`: Trimmed string, 1–1,000,000 chars<br>- `topicKey`: Optional trimmed string, max 256 chars<br>- `supersedes` / `supersedes_key`: Optional active key this entry replaces, max 256 chars<br>- `supersedesTopicKey` / `supersedes_topic_key`: Backwards-compatible aliases<br>- `symbols`: Optional array, max 500 items (string or `SymbolSchema`) | `service.saveObservation(input)` |
 | `muninn_search` | `MuninnSearchSchema` | - `query`: Trimmed string, 1–2,000 chars<br>- `category`: Optional category enum<br>- `limit`: Optional integer, 1–500, default: 10<br>- `allProjects`: Optional boolean<br>- `includeSuperseded` / `include_superseded`: Optional boolean, default `false` | `service.search(input)` |
 | `muninn_context` | `MuninnContextSchema` | - `limit`: Optional integer, 1–500, default: 20<br>- `category`: Optional category enum<br>- `topicKey`: Optional trimmed string, max 256 chars<br>- `allProjects`: Optional boolean<br>- `includeSuperseded` / `include_superseded`: Optional boolean, default `false` | `service.getContext(input)` |
 | `muninn_link_symbol` | `MuninnLinkSymbolSchema` | - `observationId`: Trimmed string, min 1 char<br>- `symbol`: String (min 1 char) or `SymbolSchema` object | `service.linkSymbol(input.observationId, input.symbol)` |
@@ -738,6 +774,30 @@ flowchart TD
     - Code symbol linkages: `Symbols: <path1>, <path2>`
   - Guarantees database closure in `finally`.
 
+#### 2a. `muninn memory save`
+- **Purpose**: Appends an observation from the terminal, including an explicit supersession.
+- **Workflow**:
+  - Requires `--category`, `--title` and `--content`; accepts `--key`, `--supersedes`,
+    `--scope project|global`, `--agent`, `--session`, `--tags a,b`, `--files a,b` and `--json`.
+  - Calls `service.saveObservation({ category, title, content, topicKey, supersedes, scope, ... })`.
+  - A bare value flag (`--supersedes` followed by no value) is a usage error rather than a silently
+    ignored option. Duplicate active keys and invalid supersessions surface the service error and set
+    `process.exitCode = 1`; nothing is written.
+  - Human output prints the new id and key and, when present, the predecessor id; `--json` prints the
+    complete returned observation.
+
+#### 2b. `muninn memory list`
+- **Purpose**: Reads current memory or one key's complete version chain.
+- **Workflow**:
+  - Default: `service.listObservations({ key?, category?, scope, limit? })` returns active rows only,
+    each marked `is_current`; the CLI prints a visible `(current)` marker.
+  - `--history <key>`: `service.getObservationHistory(key, { category?, scope? })` returns the chain
+    oldest first; the CLI prints each entry's timestamp, category, title, id, scope, status, and the
+    `supersedes` / `superseded_by` links. Only the active row is marked `(current)`.
+  - `--scope` accepts `project` (default), `global`, or `all`; `--limit` is a positive integer.
+  - `--json` prints the service result (an array for the default listing, `{ key, category, entries }`
+    for history). Unknown keys print an explanatory message instead of failing.
+
 #### 3. `muninn memory sync [--import]`
 - **Purpose**: Exports observations to the portable `memories.jsonl` or imports them from an existing `.jsonl` file.
 - **Workflow**:
@@ -832,6 +892,20 @@ flowchart TD
   - Prints a per-file MCP report (`Path`, `Format`, `State`, `Outcome`, `Changed`, dry-run note), a
     separate per-file rules report identifying all agents sharing that file, and sets exit code 1 on
     `Outcome: failed`.
+
+### Timeline Command (`src/commands/timeline.ts`)
+
+#### `muninn timeline [--type ...] [--scope ...] [--order ...] [--limit ...] [--json]`
+
+- **Purpose**: Prints the derived chronological feed from observations, handoffs and supersessions.
+- **Workflow**:
+  - Validates `--type` (`observation`, `handoff`, `supersession`, `all`) and `--scope` (`project`,
+    `global`, `all`), `--order` (`asc`, `desc`) and a positive `--limit`.
+  - Calls `service.getTimeline({ type, scope, order, limit })`; the service reads the project store
+    and, for global/all scope, the global store read-only.
+  - Human output prints one line per event: timestamp, type, scope, sanitized summary and the origin
+    id plus `replaces` when the event is a supersession. `--json` prints only the event array.
+  - Creates no table and writes no rows.
 
 ### TypeScript Contract Verification Command (`src/commands/check.ts`)
 
@@ -1326,13 +1400,17 @@ restores the old resolution for migration. `getDatabase` still screens the final
 `assertDocPath`; because the database now lives outside the project, only the symlink rule applies
 to it, which is the intended containment change (ADR-20).
 
-### 8.2 Schema v4 and migrations
+### 8.2 Schema v6 and migrations
 
-`PRAGMA user_version` tracks the schema (`SCHEMA_VERSION = 4`). `migrateDatabase` applies guarded,
+`PRAGMA user_version` tracks the schema (`SCHEMA_VERSION = 6`). `migrateDatabase` applies guarded,
 idempotent steps in one transaction: v2 adds the project identity columns and backfills uids; v3
 adds observation provenance (`scope`, `agent`, `session_id`, `tags`, `files`); v4's tables are
-created by `schema.sql` with `IF NOT EXISTS`, so older databases gain them on open. The handoffs
-table has its own FTS5 index and triggers.
+created by `schema.sql` with `IF NOT EXISTS`, so older databases gain them on open; v5 rebuilds the
+lexical index; v6 adds nullable `observations.supersedes` and creates
+`idx_observations_topic_status` after the lifecycle columns exist. Existing rows keep their status,
+content and timestamps: active entries remain current and legacy superseded rows keep their
+`superseded_by`, with `supersedes = NULL` until the history view derives it. The handoffs table has
+its own FTS5 index and triggers.
 
 ### 8.3 Handoffs
 
@@ -1427,8 +1505,9 @@ treated as "no global memory" and never breaks a project brief.
 The primary store is per machine and per user. muninn snapshot writes a deterministic JSONL file at
 <project>/.muninn/memory.jsonl through the existing sync path (atomic temp file, 0600, path-screened),
 and muninn restore merges it back with the existing id-based import. Export and import carry the new
-provenance columns (scope, agent, session_id, tags, files), so a restored global preference keeps its
-scope. Because the file is inside the repository it can be committed and travel with a clone.
+provenance columns (scope, agent, session_id, tags, files) and the version links (`supersedes`,
+`superseded_by`), so a restored chain keeps its current entry and history. Because the file is inside
+the repository it can be committed and travel with a clone.
 
 ### 8.9 Hooks and watch mode
 
@@ -1440,3 +1519,20 @@ a hook mechanism can use it without Muninn knowing that mechanism; MCP initializ
 the default path. muninn index --watch debounces filesystem events (1.2 s quiet window), ignores
 dependency and cache directories, and runs the same incremental indexer, so the graph stays fresh
 while an agent edits.
+
+### 8.10 Versioned memory and timeline
+
+Memory is append-only. A topic key is unique among active observations of one category in a
+project/scope; a duplicate active key is rejected unless the caller explicitly supersedes it. A
+supersession adds a new active row, records the predecessor in `supersedes`, and retires the previous
+row with `superseded_by` and a fresh `updated_at`. Titles, bodies and creation times are never
+rewritten. `listObservations` returns only current rows by default and exposes `is_current`;
+`getObservationHistory` walks both links (and reverse links from legacy rows) to return the complete
+chain oldest first. The CLI exposes the same contract as `muninn memory save`, `muninn memory list`
+and `muninn memory list --history <key>`.
+
+`getTimeline` is a pure derivation: observation and handoff creation events come from `created_at`;
+supersession events come from `updated_at` plus `superseded_by`, for both record types. The event
+carries timestamp, type, scope, summary and origin id, and the query filters by type/scope, orders
+ascending or descending, and is bounded. No timeline table exists, so the feature works on every
+database version that has the underlying records.

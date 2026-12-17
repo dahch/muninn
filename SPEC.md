@@ -49,13 +49,15 @@ Muninn is a standalone, local-first memory engine for coding agents and develope
 - The service rejects invalid categories, empty titles, and missing or non-string content.
 - Existing projects and observations remain usable.
 
-**REQ-2 — Initialize and safely migrate the database.** The database schema shall be defined both in `src/db/schema.sql` and the `SCHEMA_SQL` fallback in `src/db/client.ts`. New databases shall define `observations.status` as non-null with default `active`, and nullable `observations.superseded_by`. Opening a database shall idempotently add either missing column after checking `PRAGMA table_info(observations)`, without recreating tables or removing data, indexes, or triggers.
+**REQ-2 — Initialize and safely migrate the database.** The database schema shall be defined both in `src/db/schema.sql` and the `SCHEMA_SQL` fallback in `src/db/client.ts`. New databases shall define `observations.status` as non-null with default `active`, nullable `observations.superseded_by`, and nullable `observations.supersedes`. Opening a database shall idempotently add any missing column after checking `PRAGMA table_info(observations)`, without recreating tables or removing data, indexes, or triggers. Existing rows keep their lifecycle state; migration never rewrites an active entry to another status.
 
 **AC-2**
-- A pre-update database opens with every existing row intact; migrated rows have `status = 'active'` and `superseded_by = NULL`.
+- A pre-update database opens with every existing row intact; existing active rows remain current, and existing superseded rows keep their `superseded_by` value.
+- Migrated rows whose database predates `supersedes` receive `supersedes = NULL`; no content, title, timestamp or lifecycle value is rewritten.
 - Reopening a migrated database does not add existing columns again or alter data.
-- A database missing either or both columns receives only the missing columns.
+- A database missing one or more lifecycle columns receives only the missing columns.
 - The on-disk and embedded schema definitions agree on observation columns.
+- The `idx_observations_topic_status` index is created by the migration after the lifecycle columns exist.
 - Existing FTS5 triggers continue to maintain the index on inserts, searches, and updates after migration.
 
 **REQ-3 — Resolve project and database paths safely.** Unless a database path is supplied, Muninn shall resolve a portable project identity (committed marker, then Git remote, then path) and use `$MUNINN_HOME/projects/<uid>/memory.db` (default `~/.muninn`). `MUNINN_LEGACY_STORAGE=1` restores the pre-0.3 `<git-root>/.huginn/muninn.db` / `~/.huginn/muninn.db` layout for migration. The project root and database resolution shall use the same resolved project. Existing path-safety checks shall protect database and JSONL paths.
@@ -67,21 +69,25 @@ Muninn is a standalone, local-first memory engine for coding agents and develope
 - Project-relative protected paths that resolve outside the project root are rejected.
 - Storage and retrieval require no network access.
 
-**REQ-4 — Supersede decisions explicitly.** `saveObservation` shall accept optional `supersedesTopicKey` and `supersedes_topic_key`. When the new observation is a decision, it shall atomically mark active decisions in the same project whose `topic_key` matches as `superseded`, setting their `superseded_by` to the new observation ID. Other categories shall not be superseded by this operation. A key matching no active decisions is not an error.
+**REQ-4 — Append-only versioning with explicit supersession.** `saveObservation` shall accept an optional `supersedes` key (aliases `supersedes_key`, `supersedesTopicKey`, `supersedes_topic_key`). A topic key shall be unique among active observations of the same category, project and scope. A write that reuses an active key without a supersession request shall fail with an actionable error that names `--supersedes <key>` and `--history <key>`. When `supersedes` is supplied, it shall validate that the key has an active entry in the same category/project/scope and fail clearly when the key does not exist or its entries are already superseded. The operation shall atomically mark the active entries with that key as `superseded`, set their `superseded_by` to the new observation ID, store the most recent predecessor ID in the new row's `supersedes`, and leave the new row active. The new entry inherits the key when omitted; a different new key is rejected. Previous titles, bodies and timestamps are never deleted or overwritten.
 
 **AC-4**
-- Only active decisions in the current project with the matching topic key are superseded.
-- Saving the new decision and updating the replaced decisions succeed or roll back together.
-- Replaced decisions have `status = 'superseded'` and `superseded_by` set to the new decision ID.
-- Other projects, other categories, other topic keys, and already-superseded decisions remain unchanged.
-- A nonmatching key still saves the new decision; omitting the key supersedes nothing.
-- A decision never supersedes itself.
+- A duplicate active key without `supersedes` inserts nothing and returns a clear, actionable error.
+- `supersedes` for a missing key or a chain with no active entry fails without writing.
+- A replacement records `supersedes` on the new row and `superseded_by` on the old row; a chain of three or more versions remains fully linked.
+- The old row keeps its title and content; only lifecycle fields and `updated_at` change.
+- Uniqueness and supersession are scoped by category, project and scope, so a decision and a convention may share a key and other projects are untouched.
+- A new entry never supersedes itself, and saving the new entry plus every lifecycle update commits or rolls back together.
+- Legacy databases with multiple active entries for one key can be retired by one explicit supersession; all of them remain in history.
+- `getObservationHistory(key)` returns the chain oldest first with `status`, `is_current`, `supersedes` and `superseded_by`; missing backward links are derived from legacy forward links.
+- Default listings expose only active entries and mark them with `is_current: true`; superseded entries require an explicit history request.
 
-**REQ-5 — Filter superseded observations in retrieval.** `search` and `getContext` shall accept optional `includeSuperseded` and `include_superseded`, defaulting to `false`. By default, their queries exclude superseded observations. When included, results expose `status` and `superseded_by`.
+**REQ-5 — Filter superseded observations in retrieval and mark current entries.** `search` and `getContext` shall accept optional `includeSuperseded` and `include_superseded`, defaulting to `false`. `listObservations` shall return only active entries by default and expose `is_current`. `getObservationHistory` shall return the complete chain for one key. When superseded observations are included, results expose `status`, `superseded_by` and `supersedes`.
 
 **AC-5**
-- Default search and context exclude superseded observations at query time.
+- Default search, context and listing exclude superseded observations at query time.
 - `includeSuperseded: true` includes matching active and superseded observations with lifecycle fields.
+- A default listing marks every returned row as current; a history listing marks only the active row as current.
 - Existing query, category, project, topic, all-project, ranking, and limit behavior remains available.
 - Symbol inspection may return superseded observations linked to a symbol; `getStats` retains its existing output shape.
 
@@ -284,18 +290,28 @@ Setup shall include `--project <absolute path>` only for configuration files con
 - Exit code `1` means a fatal malformed-file or protected-path error in normal setup, `--dry-run`, or `--status`; an unknown agent ID; or invalid usage, including `--no-portable` without `--agent`.
 - No additional setup exit codes are introduced for the cases in this specification.
 
+**REQ-26 — Derive a chronological timeline without a new table.** `MemoryService.getTimeline` and `muninn timeline` shall derive events from existing observations, handoffs and supersession links: one creation event per record and one supersession event per superseded record that has an `updated_at` and `superseded_by` (or, for observations, the equivalent stored link). Each event shall carry its timestamp, type (`observation`, `handoff` or `supersession`), scope, a bounded summary and the origin record ID. Results shall be deterministic, newest first by default with `--order asc|desc`, filterable by `--type` and `--scope`, bounded by `--limit`, and support `--json`. The timeline shall not create a table or write data.
+
+**AC-26**
+- Observation and handoff creation events use `created_at`; supersession events use `updated_at` and name the replacement ID and title.
+- `--type` accepts `observation`, `handoff`, `supersession` or `all`; `--scope` accepts `project`, `global` or `all`.
+- Handoffs appear only in project scope; global-scope observations come from the cross-project store.
+- Ordering is deterministic, with a stable tie-break when timestamps are equal.
+- `--json` returns only the event array; human output names timestamp, type, scope, summary and origin ID.
+- No timeline table is created, and the query works on a database created before the feature.
+
 ## Domain model
 
 | Entity | Meaning | Key fields |
 |---|---|---|
 | Project | A repository or directory whose memory is isolated | `id`, `name`, `root_path`, sanitized `git_remote` |
-| Observation | A durable project lesson or decision | `id`, `project_id`, `category`, `title`, `content`, `topic_key`, `status`, `superseded_by`, timestamps |
+| Observation | A durable project lesson or decision | `id`, `project_id`, `category`, `title`, `content`, `topic_key`, `status`, `supersedes`, `superseded_by`, timestamps |
 | Entity | An indexed code symbol or file | `id`, `project_id`, `entity_type`, `identifier`, `file_path` |
 | ObservationEntity | Link between an observation and an entity | `observation_id`, `entity_id` |
 | EntityDependency | Directed relationship between code entities | `source_entity_id`, `target_entity_id`, `relation_type` |
 | AgentTarget | A supported agent integration destination | `id`, `label`, format, MCP paths, `rulesFile`, `executable` |
 
-Observation lifecycle is `active` → `superseded`. A superseded observation retains its content and points to the newer observation that replaced it. It is excluded from default search/context, but remains counted, exported, inspectable, and available when explicitly requested.
+Observation lifecycle is `active` → `superseded`. A superseded observation retains its content and points to the newer observation that replaced it through `superseded_by`; the replacement records its direct predecessor in `supersedes`. A topic key is unique among active observations of the same category in a project, so replacing one requires an explicit supersession. Superseded observations are excluded from default search/context/listing, but remain counted, exported, inspectable, shown by `--history <key>`, and available when explicitly requested.
 
 ## Non-functional requirements
 

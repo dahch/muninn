@@ -65,9 +65,11 @@ In the agent, ask for something concrete:
 
 > Use SQLite with WAL for the counters and remember why.
 
-The agent calls `muninn_save` with category `decision` and a topic key such as `storage`; saving
-another decision with the same topic key supersedes the old one atomically. The rules block that
-`setup` installed is what tells the agent to save here instead of losing the reasoning in chat.
+The agent calls `muninn_save` with category `decision` and a topic key such as `storage`. A second
+active decision with the same key is rejected; the agent records a replacement with
+`supersedes: "storage"`, which retires the old decision but keeps it intact in history. The rules
+block that `setup` installed is what tells the agent to save here instead of losing the reasoning
+in chat.
 
 ### 4. Close the session (1 min)
 
@@ -145,9 +147,15 @@ tree-sitter pack sit on top of the same store and never change this contract.
   `architecture` — searchable with SQLite **FTS5 + BM25** ranking. Queries run in tiers (exact
   conjunction, prefix `OR`, trigram substring) and results are compact by default: identity, rank
   and a short excerpt, with `detail: "full"` for whole bodies.
-- **Decision supersession** — saving a decision with `supersedesTopicKey` atomically marks the
-  project's active decisions with that topic key as `superseded`, linking each to its replacement.
-  Search and context hide superseded observations by default; pass `includeSuperseded` to see them.
+- **Append-only versioned memory** — a topic key identifies a chain. A new entry that reuses an
+  active key is rejected unless it explicitly supersedes the previous one (`supersedes` /
+  `--supersedes <key>`); the old row stays intact as `superseded` with `superseded_by` and
+  `supersedes` links. `muninn memory list` shows only current entries, marked `(current)`;
+  `--history <key>` shows the whole chain. Search and context hide superseded observations by
+  default; pass `includeSuperseded` to see them.
+- **Derived timeline** — `muninn timeline` projects observations, handoffs and supersession events
+  chronologically from the records that already exist. It creates no table and supports `--type`,
+  `--scope`, `--order`, `--limit` and `--json`.
 - **Read-only session brief** — the library, MCP `muninn_bootstrap` tool, and
   `muninn memory brief` render the same deterministic Markdown view of project identity, active
   decisions, recent activity, path-selected indexed symbols, related graph neighbors, and counts.
@@ -214,11 +222,17 @@ node dist/cli.js memory init --project .
 
 ```sh
 muninn memory init   [--db <path>] [--project <path>] [--no-marker]
+muninn memory save   --category <cat> --title <t> --content <c>
+                     [--key <k>] [--supersedes <k>] [--scope project|global] [--json]
+muninn memory list   [--key <k>] [--category <cat>] [--history <k>]
+                     [--scope project|global|all] [--limit <n>] [--json]
 muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>]
 muninn memory sync   [--import] [--file <path>] [--project <path>]
 muninn memory index  [files...] [--project <path>] [--db <path>]
 muninn memory brief  [--project <path>] [--paths a,b] [--budget <n>] [--db <path>]
 muninn memory handoff [status|--goal <t> --state <s>|--close]
+muninn timeline      [--type observation|handoff|supersession|all]
+                     [--scope project|global|all] [--order asc|desc] [--limit <n>] [--json]
 
 muninn seed [--project <path>] [--dry-run] [--json]
 muninn index [--project <path>] [--full] [--watch] [--json] [--max-files <n>] [--exclude a,b] [--no-treesitter]
@@ -254,6 +268,14 @@ survive a move, a clone or another machine). Memory lives in `$MUNINN_HOME/proje
 graph lives next to it. `--db` overrides the file; `:memory:` is accepted for tests.
 `MUNINN_LEGACY_STORAGE=1` restores the pre-0.3 `.huginn` layout, and `muninn migrate` moves old
 databases into the portable store without touching them.
+
+`muninn memory save` appends a new entry. `--supersedes <key>` retires the active entry with that
+key and keeps it in history; the new entry inherits the key when `--key` is omitted. Writing a
+second active entry with the same key without the flag fails with an error that names
+`--supersedes <key>` and `--history <key>`. `muninn memory list` prints only current entries with a
+visible `(current)` marker; `--history <key>` prints the complete chain oldest first, with
+`supersedes` and `superseded_by` links. `muninn timeline` derives a chronological feed from
+observations, handoffs and supersession links; it writes nothing and has no table of its own.
 
 `muninn memory brief` is read-only. `--paths` accepts up to 20 comma-separated files or directories
 (relative to the project root, or absolute inside it) and selects only indexed symbols. `--budget`
@@ -291,10 +313,11 @@ marked usage rules unless `--no-rules` is given, and includes the portable file 
 is given; `--project` supplies the absolute project path used by project-contained configuration files
 and rules. Codex TOML merging is supported with safe atomic writes and read-only diagnostics.
 
-The `muninn_save` tool accepts `supersedesTopicKey` / `supersedes_topic_key`, and
-`muninn_search` / `muninn_context` accept `includeSuperseded` / `include_superseded`. Existing
-calls keep working: replacement is opt-in and retrieval excludes superseded observations by
-default.
+The `muninn_save` tool accepts `supersedes` / `supersedes_key` for append-only replacement and
+keeps the older `supersedesTopicKey` / `supersedes_topic_key` aliases. A duplicate active key
+without `supersedes` is rejected. `muninn_search` / `muninn_context` accept `includeSuperseded` /
+`include_superseded`; retrieval excludes superseded observations by default and compact results
+carry `status` plus the `supersedes`/`superseded_by` links.
 
 `muninn_bootstrap` optionally accepts `paths` (at most 20), `budgetChars` / `budget_chars`
 (default 8,000, maximum 20,000), and `expandGraph` / `expand_graph` (default `true`, disabling the
@@ -512,16 +535,19 @@ memory.saveObservation({
   symbols: ["src/auth/port.ts"],
 });
 
-// Replaces earlier active decisions with the same topic key in this project.
+// Appends a replacement and retires the previous active entry for this key.
+// The old row keeps its title and body; it only gains status and links.
 memory.saveObservation({
   category: "decision",
   title: "Auth is a middleware boundary",
   content: "Tokens are validated in middleware before any handler runs.",
-  topicKey: "auth-boundary",
-  supersedesTopicKey: "auth-boundary",
+  supersedes: "auth-boundary",
 });
 
-// Superseded decisions are hidden unless explicitly requested.
+// The complete version chain, oldest first, including supersession links.
+const chain = memory.getObservationHistory("auth-boundary");
+
+// Superseded decisions are hidden from search unless explicitly requested.
 const history = memory.search({
   query: "token validation",
   includeSuperseded: true,
