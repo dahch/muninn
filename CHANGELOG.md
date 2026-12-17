@@ -35,6 +35,19 @@
   alignment. `--script`/`--keys` runs the real runner without a TTY, renders plain frames and exits
   0, which powers the spawned-process end-to-end tests.
 
+### Fixed
+
+- **Contract verification no longer turns missing ambient types into hundreds of code errors.**
+  `muninn check` and `muninn_verify_contract` now select the nearest tsconfig that actually includes
+  each target (test files prefer `tsconfig.test.json`/`tsconfig.spec.json`), accept an explicit
+  `--tsconfig` / `configFile` / `tsconfig` override, and build the program from that config's roots
+  plus the targets so ambient `.d.ts` declarations are present. Unresolved `compilerOptions.types`
+  and a missing `node_modules` are consolidated into one actionable `environment: true` diagnostic
+  (still `valid: false`) instead of repeating TS2593/TS2304/TS2688/TS2307 for every file. Real
+  contract errors, including a genuine TS2307 with a healthy `node_modules`, remain errors. Results
+  add a `summary` by code and cap returned diagnostics at 25 with a `truncated` flag; the CLI prints
+  the summary and a `+N more` line instead of tens of kilobytes.
+
 ### Changed
 
 - **A duplicate active topic key no longer succeeds silently.** Saving another entry with a key that

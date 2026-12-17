@@ -179,12 +179,18 @@ are flagged so affected tests can be reported). TypeScript and JavaScript shall 
 - A closed parent pipe or stdin EOF shuts the server down cleanly.
 - MCP stdio writes have a 5-second deadline and fail the pending request rather than hanging.
 
-**REQ-16 — Preserve the CLI and contract verifier.** Keep `muninn memory init`, `memory search`, `memory sync`, `memory index`, `memory brief`, `muninn check`, and `muninn mcp run`. Contract verification shall use the TypeScript Compiler API without emitting build artifacts and report structured diagnostics for requested project files.
+**REQ-16 — Preserve the CLI and contract verifier.** Keep `muninn memory init`, `memory search`, `memory sync`, `memory index`, `memory brief`, `muninn check`, and `muninn mcp run`. Contract verification shall use the TypeScript Compiler API without emitting build artifacts and report structured diagnostics for requested project files. Each target shall use the nearest tsconfig that includes it (test files prefer `tsconfig.test.json`/`tsconfig.spec.json`), with an explicit override (`--tsconfig` CLI, `configFile`/`tsconfig` MCP) that always wins. The program shall be built from the selected config roots plus the targets so ambient `.d.ts` declarations are available, while only diagnostics for requested files are reported. Missing `compilerOptions.types` or `node_modules` shall be consolidated into one actionable `environment: true` diagnostic (`valid:false`) instead of an ambient cascade; real contract errors remain per file. Results shall include a summary by code and be capped at 25 returned diagnostics with a `truncated` flag.
 
 **AC-16**
 - Existing commands retain their established options and behavior.
 - `muninn check` reports contract diagnostics and sets a failing exit code when errors are found.
-- Contract verification rejects target files outside the project root and missing files.
+- A monorepo target uses its nearest including tsconfig, and `--tsconfig`/`configFile` overrides that choice.
+- Test targets prefer `tsconfig.test.json`/`tsconfig.spec.json` when those configs include the file.
+- Selecting one target still loads the ambient `.d.ts` files declared by its tsconfig.
+- Unresolved `types` or a missing `node_modules` environment yields exactly one environment diagnostic with an install/`--tsconfig` hint; `errorsCount` stays small even across 40 files.
+- The environment allowlist is exact: TS2688; TS2304/TS2593/TS2580/TS2584/TS2591 for the documented ambient/test/Node/DOM names; and TS2307 for Node builtins or test-runner/type-only modules. Other diagnostics, including a real TS2307 with a healthy `node_modules`, remain contract errors.
+- Results expose `summary` (code to count before truncation) and at most 25 diagnostics; the CLI prints the summary and a `+N more` line when truncated.
+- Contract verification rejects target files or overrides outside the project root and missing files.
 - MCP stdio startup remains silent on stdout and shuts down cleanly when its parent disconnects.
 
 ### Agent setup catalog and command

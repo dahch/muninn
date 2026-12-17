@@ -634,7 +634,7 @@ The exported `MUNINN_TOOLS: Tool[]` array is dynamically generated from `TOOL_RE
 | `muninn_explore` | `MuninnExploreSchema` | `question`, optional `paths`, `budget`, `limit` | `buildExplore`: budgeted Markdown with source, callers, callees and related decisions (ADR-23) |
 | `muninn_graph` | `MuninnGraphSchema` | `query`: node | callers | callees | impact | implementations | imports | cycles | tests | files; `target`, `depth`, `limit` | Bounded graph queries over the `code_*` tables |
 | `muninn_code_search` | `MuninnCodeSearchSchema` | `query`, optional `language`, `kind`, `limit` | FTS5 symbol search |
-| `muninn_verify_contract` | `MuninnVerifyContractSchema` | - `files`: Optional array of strings or single string (transformed to array), max 500 items, 1–1,000 chars per path<br>- `projectRoot` / `project_root`: Optional trimmed string (enforced inside permitted project root) | `verifyTypeScriptContracts(targetRoot, files)` returning `{ valid, errorsCount, diagnostics }` with line/column locations and visual code snippets |
+| `muninn_verify_contract` | `MuninnVerifyContractSchema` | - `files`: Optional array of strings or single string (transformed to array), max 500 items, 1–1,000 chars per path<br>- `projectRoot` / `project_root`: Optional trimmed string (enforced inside permitted project root)<br>- `configFile` / `tsconfig` / `config_file`: Optional explicit tsconfig path, contained to the project root | `verifyTypeScriptContracts(targetRoot, files, { configFile })` returning `{ valid, errorsCount, diagnostics, summary, truncated, environment, configFiles }` with line/column locations and visual code snippets |
 
 #### Symbol Schema Refinement (`SymbolSchema`)
 
@@ -909,19 +909,28 @@ flowchart TD
 
 ### TypeScript Contract Verification Command (`src/commands/check.ts`)
 
-#### `muninn check [files...] [--project <path>]`
+#### `muninn check [files...] [--project <path>] [--tsconfig <path>]`
 - **Purpose**: Static verification of TypeScript execution contracts and type consistency via the TypeScript Compiler API without compiling or emitting JavaScript files.
 - **Workflow**:
   - Parses target files from positionals or checks the entire project root.
   - Resolves project root via `--project <path>`, `--root <path>`, or `process.cwd()`.
-  - Invokes `verifyTypeScriptContracts(projectRoot, targetFiles)`.
+  - Passes `--tsconfig` as the explicit `configFile` override; without it each target selects its
+    nearest including config (test files prefer `tsconfig.test.json`/`tsconfig.spec.json`).
+  - Invokes `verifyTypeScriptContracts(projectRoot, targetFiles, { configFile })`.
+  - Prints `Summary: TSxxxx ×N, ...` from `result.summary` before the diagnostics. The service caps
+    the returned diagnostics at 25; the CLI prints `+N more diagnostic(s) omitted` when
+    `result.truncated`. Environment diagnostics print as `[ENV] ERROR · ENVIRONMENT`.
   - **Pass Path** (`result.valid === true`):
     - Prints green status: `✔ TypeScript contracts verified: 0 errors (N diagnostic(s)).`
-    - If non-error diagnostics (warnings or suggestions) exist, prints formatted location details and visual code snippets.
+    - If non-error diagnostics (warnings or suggestions) exist, prints the summary, formatted
+      location details and visual code snippets.
   - **Fail Path** (`result.valid === false`):
-    - Prints bold red header: `✖ TypeScript contracts check failed with N error(s):`
-    - Prints each diagnostic with file path, line, character, error code (e.g. `[TS2322]`), category, message, and visual caret underline snippet.
-    - Sets `process.exitCode = 1` for terminal automation and CI pipelines.
+    - Prints bold red header: `✖ TypeScript contracts check failed with N error(s):` followed by the
+      code summary.
+    - Prints each returned diagnostic with file path, line, character, error code (e.g. `[TS2322]`),
+      category, message, and visual caret underline snippet.
+    - Sets `process.exitCode = 1` for terminal automation and CI pipelines. An environment-only
+      failure still exits 1 (soft fail-closed), but reports one actionable `ENV` diagnostic.
 
 ### Error Handling & Process Exit Protocol
 
@@ -942,82 +951,88 @@ Static verification of code contracts is implemented in `src/contracts/compiler.
 4. **Sandboxed & Fail-Closed**: Target files and configuration files are strictly bounded within `projectRoot`. Missing target files or invalid configuration files fail closed immediately.
 5. **Report Formatting for Orchestrators**: `formatDiagnosticsReport` produces machine-parsable Markdown with verdict markers (`### Overall gate: 🔴\n🛑 BLOCKED: ...`). An embedding orchestrator can feed that report into its own fix loop; this package only exports the formatter and the CLI output.
 
-### Configuration Discovery & Containment (`loadProjectConfig`)
+### Configuration Discovery & Containment (`loadConfigFile`)
 
-Configuration discovery enforces strict directory isolation:
+Configuration discovery is per target and never leaves the project root:
 
-```ts
-export function loadProjectConfig(projectRoot: string): {
-  configPath: string | undefined;
-  options: ts.CompilerOptions;
-  fileNames: string[];
-  errors: ts.Diagnostic[];
-}
-```
-
-- **Strict Root Resolution (`REV-005`, `SEC-007`)**: Resolves `path.join(resolvedRoot, "tsconfig.json")`. The loader explicitly refrains from walking parent directories (`ts.findConfigFile` is deliberately avoided) to prevent path traversal outside the project repository.
-- **Safe Fallback (`DEFAULT_COMPILER_OPTIONS`)**: If `tsconfig.json` does not exist, safe default compiler options are applied:
-  - `target: ts.ScriptTarget.ES2022`
-  - `module: ts.ModuleKind.NodeNext`
-  - `moduleResolution: ts.ModuleResolutionKind.NodeNext`
-  - `strict: true`
-  - `esModuleInterop: true`
-  - `skipLibCheck: true`
-  - `allowJs: true`
-  - `noEmit: true`
-- **Fail-Closed Parse Errors (`REV-002`)**: If `tsconfig.json` exists but contains syntax or configuration errors, `loadProjectConfig` returns the diagnostic errors, causing `verifyTypeScriptContracts` to fail immediately and report the configuration flaw.
+- **Root-only compatibility helper**: `loadProjectConfig(projectRoot)` keeps the historical
+  `tsconfig.json`-at-the-root behavior for API consumers.
+- **Per-target selection**: the new `loadConfigFile(configPath)` parses one config (with
+  `configFileName` passed so `extends` resolves correctly) and sets `options.configFilePath`, which
+  makes type-library resolution follow the config directory instead of the process cwd.
+- **Candidate chain**: starting at the target's directory and walking up to the project root, a test
+  file (`.test.`, `.spec.`, `__tests__/`) considers `tsconfig.test.json`/`tsconfig.spec.json` before
+  `tsconfig.json`; every other file considers only `tsconfig.json`.
+- **The config that actually includes the target wins**: candidates are parsed (cached per run) and
+  `parsed.fileNames` is checked. This makes solution references/monorepos choose the package config
+  that owns the file even when the root config is a solution stub. A test config that includes the
+  target wins over the standard config; otherwise the nearest including config wins; the nearest
+  candidate is the fallback. A malformed nearest config stays selected so its error is reported.
+- **Override**: `verifyTypeScriptContracts(..., { configFile })` (CLI `--tsconfig`, MCP
+  `configFile`/`tsconfig`/`config_file`) always wins. Overrides outside the project root fail with
+  `TS6054`; missing overrides fail with `TS6053`.
+- **Safe fallback**: without a config, `DEFAULT_COMPILER_OPTIONS` applies (ES2022, NodeNext, strict,
+  `esModuleInterop`, `skipLibCheck`, `allowJs`, `noEmit`).
+- **Fail-closed parse errors**: malformed configs return their diagnostics instead of compiling.
+  `TS18003` ("no inputs") is ignored because a solution-style config is completed by the targets.
 
 ### Target File Resolution & Traversal Containment (`resolveTargetFiles`)
 
 Path validation protects against directory traversal and non-existent targets:
 
-```ts
-export function resolveTargetFiles(
-  projectRoot: string,
-  filePaths?: string[]
-): ResolveTargetFilesResult
-```
+- **Path Traversal Guard (`SEC-001`)**: `TS6054` when the target or an override is outside the root.
+- **File Existence Guard (`REV-003`)**: `TS6053` for a missing target or override file.
 
-- **Path Traversal Guard (`SEC-001`)**: Computes `path.relative(projectRoot, resolved)`. If the relative path starts with `..` or is absolute, validation fails immediately with error code `TS6054` (`File '<path>' is outside project root.`).
-- **File Existence Guard (`REV-003`)**: Validates that each target file exists on disk and is a regular file (`fs.statSync(resolved).isFile()`). Missing files trigger `TS6053` (`File '<path>' not found.`).
-
-### Targeted Compilation & Diagnostics Pipeline (`verifyTypeScriptContracts`)
-
-The verification pipeline executes in seven distinct phases:
+### Compilation, Environment Classification and Output Caps
 
 ```mermaid
 flowchart TD
-    A["verifyTypeScriptContracts(projectRoot, filePaths)"] --> B["resolveTargetFiles() (SEC-001, REV-003)"]
-    B -- invalid path / missing file --> ERR1["Return failure ContractVerificationResult"]
-    B -- valid --> C["loadProjectConfig() (REV-005, SEC-007)"]
-    C -- config parse errors --> ERR2["Return configuration diagnostics"]
-    C -- valid config --> D{"Determine rootNames"}
-    D -- filePaths provided --> E["rootNames = targetFiles (REV-004)"]
-    D -- tsconfig fileNames --> F["rootNames = fileNames"]
-    D -- fallback --> G["findSourceFilesInDir(src/)"]
-    E & F & G --> H["ts.createProgram({ rootNames, options })"]
-    H --> I["Collect optionsDiagnostics + globalDiagnostics"]
-    H --> J["Iterate checkFiles → ts.getPreEmitDiagnostics(program, file)"]
-    I & J --> K["Deduplicate diagnostics by file:pos:code:message"]
-    K --> L["Filter diagnostics: skip node_modules & outside root (SEC-004)"]
-    L --> M["Format diagnostics with visual snippets"]
-    M --> N{"errorsCount === 0?"}
-    N -- yes --> PASS["valid: true, errorsCount: 0"]
-    N -- no --> FAIL["valid: false, errorsCount: N"]
+    A["verifyTypeScriptContracts(projectRoot, files?, {configFile?})"] --> B["resolveTargetFiles()"]
+    B -- invalid --> ERR["TS6053/TS6054 failure"]
+    B -- valid --> C["selectConfigForTarget() or override"]
+    C --> D["Group targets by config"]
+    D --> E["rootNames = config.fileNames + targets"]
+    E --> F["resolve types; remove unresolved entries"]
+    F --> G["ts.createProgram(rootNames, effective options)"]
+    G --> H["options/global + per-target syntactic/semantic diagnostics"]
+    H --> I{"environment degraded?"}
+    I -- yes --> J["remove ambient candidates; add one ENV diagnostic"]
+    I -- no --> K["keep every diagnostic"]
+    J & K --> L["dedupe, sort, summarize by code"]
+    L --> M["cap at 25, set truncated"]
 ```
 
-1. **Targeted `rootNames` Optimization (`REV-004`, `SEC-005`)**: When verifying specific files, only those files are passed as `rootNames` to `ts.createProgram`, minimizing symbol resolution overhead.
-2. **Pre-Emit Diagnostics Collection**: Gathers `program.getOptionsDiagnostics()`, `program.getGlobalDiagnostics()`, and for each target file, `ts.getPreEmitDiagnostics(program, sourceFile)`.
-3. **Diagnostic Deduplication**: Eliminates duplicate diagnostics caused by multiple source file import graphs using a composite key: `${fileName}:${start}:${code}:${messageText}`.
-4. **Project Boundary & `node_modules` Filtering (`SEC-004`)**: Excludes diagnostics originating within `node_modules` or outside `projectRoot` (using trailing path separators to prevent prefix collisions).
-5. **Structured Return Shape**: Returns `ContractVerificationResult`:
-   ```ts
-   export interface ContractVerificationResult {
-     valid: boolean;
-     errorsCount: number;
-     diagnostics: FormattedDiagnostic[];
-   }
-   ```
+- **Ambient declarations stay visible**: the program includes the selected config's `rootNames`
+  (including `.d.ts` files) plus every target. This fixes the false `TS2304` when one target was
+  checked alone; only diagnostics belonging to the requested targets are reported.
+- **Type resolution**: `compilerOptions.types` is resolved with
+  `ts.resolveTypeReferenceDirective` against the config directory. Unresolved names are removed from
+  the effective options and recorded. `node_modules` absence is detected from the config directory
+  up to the project root.
+- **Exact environment allowlist**: `TS2688`; `TS2304`/`TS2593`/`TS2580`/`TS2584`/`TS2591` for the
+  documented test-runner/Node/DOM global names in `AMBIENT_GLOBAL_NAMES`; and `TS2307` for Node
+  builtins or test-runner/type-only module roots in `TEST_RUNNER_MODULE_ROOTS`. Everything else is a
+  contract error. With healthy `node_modules` and resolved `types`, even an allowlisted `TS2307`
+  remains a contract error.
+- **Soft fail-closed**: when `types` are unresolved, `node_modules` is absent and ambient candidates
+  exist, or an explicit environment code appears, the ambient candidates are replaced by one
+  `ENV` diagnostic (`environment: true`) with install and `--tsconfig` guidance. The result stays
+  `valid: false`; real non-environment diagnostics are still reported alongside it.
+- **Bounded output**: diagnostics are deduped and sorted (environment first, then file/line/code), the
+  full count per code is stored in `summary`, at most `MAX_CONTRACT_DIAGNOSTICS` (25) are returned,
+  and `truncated` reports the remainder.
+- **Return shape** (new fields are additive):
+  ```ts
+  export interface ContractVerificationResult {
+    valid: boolean;
+    errorsCount: number;
+    diagnostics: FormattedDiagnostic[];
+    summary?: Record<string, number>;
+    truncated?: boolean;
+    environment?: ContractEnvironmentReport;
+    configFiles?: string[];
+  }
+  ```
 
 ### Visual Caret Snippet Generation (`createVisualSnippet`)
 
@@ -1056,6 +1071,7 @@ export function createVisualSnippet(
   ```markdown
   ### TypeScript Compiler Contract: 🔴 BLOCKED
   Found 1 type compilation error(s):
+  Summary: TS2322 ×1
 
   - **src/app.ts:12:7** [TS2322] (ERROR): Type 'string' is not assignable to type 'number'.
   ```typescript

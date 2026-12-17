@@ -180,7 +180,11 @@ tree-sitter pack sit on top of the same store and never change this contract.
   `muninn_context`, `muninn_link_symbol`, `muninn_inspect_symbol`, `muninn_stats`,
   `muninn_verify_contract`.
 - **Contract verification** — the same TypeScript execution-contract check as a CLI command
-  (`muninn check`) and as the `muninn_verify_contract` MCP tool.
+  (`muninn check`) and as the `muninn_verify_contract` MCP tool. Each target uses its nearest
+  including tsconfig (test files prefer `tsconfig.test.json`/`tsconfig.spec.json`), or an explicit
+  `--tsconfig`/`configFile` override. Ambient `.d.ts` files stay visible; missing type libraries are
+  reported as one actionable environment error instead of hundreds of ambient errors, while real
+  contract errors still fail. Results carry a code summary and at most 25 diagnostics.
 - **JSONL sync** — export/import the whole memory as portable line-delimited JSON.
 - **Agent setup** — `muninn setup` lists the supported agent catalog and installs a `muninn` MCP
   entry into standard `mcpServers`, OpenCode `mcp`, and Codex TOML configurations, plus the
@@ -253,7 +257,7 @@ muninn project forget <uid|path> [--purge --force]
 muninn migrate [--from <db>] [--scan <dir>] [--dry-run] [--json]
 muninn doctor [--project <path>] [--json]
 
-muninn check [files...] [--project <path>]
+muninn check [files...] [--project <path>] [--tsconfig <path>]
 
 muninn mcp run [--db <path>] [--project <path>]
 
