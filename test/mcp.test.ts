@@ -770,6 +770,65 @@ describe("Muninn MCP Server (Model Context Protocol)", () => {
       expect(data.diagnostics[0].snippet).toBeDefined();
     });
 
+    it("honours configFile/tsconfig overrides and returns summary/truncated", async () => {
+      const config = (strict: boolean): string =>
+        JSON.stringify({
+          compilerOptions: {
+            target: "ES2022",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            strict,
+          },
+        });
+      fs.writeFileSync(path.join(tempDir, "tsconfig.json"), config(false));
+      fs.writeFileSync(
+        path.join(tempDir, "tsconfig.strict.json"),
+        config(true)
+      );
+      fs.writeFileSync(
+        path.join(tempDir, "implicit.ts"),
+        "export function identity(value) { return value; }\n"
+      );
+
+      const call = async (args: Record<string, unknown>): Promise<any> => {
+        const result = (await client.callTool({
+          name: "muninn_verify_contract",
+          arguments: args,
+        })) as {
+          content: Array<{ type: string; text: string }>;
+          isError?: boolean;
+        };
+        expect(result.isError).toBeFalsy();
+        return JSON.parse(result.content[0].text);
+      };
+
+      const strict = await call({
+        files: ["implicit.ts"],
+        projectRoot: tempDir,
+        configFile: "tsconfig.strict.json",
+      });
+      expect(strict.valid).toBe(false);
+      expect(strict.diagnostics.some((d: any) => d.code === "TS7006")).toBe(
+        true
+      );
+      expect(strict.summary).toEqual({ TS7006: 1 });
+      expect(strict.truncated).toBe(false);
+
+      const aliased = await call({
+        files: ["implicit.ts"],
+        projectRoot: tempDir,
+        tsconfig: "tsconfig.json",
+      });
+      expect(aliased.valid).toBe(true);
+
+      const snake = await call({
+        files: ["implicit.ts"],
+        projectRoot: tempDir,
+        config_file: "tsconfig.strict.json",
+      });
+      expect(snake.valid).toBe(false);
+    });
+
     it("rejects directory traversal escape in projectRoot (SEC-001)", async () => {
       const escapeResult = (await client.callTool({
         name: "muninn_verify_contract",
@@ -1902,6 +1961,13 @@ describe("MCP lifecycle arguments (REQ-6 / AC-6)", () => {
     const context = response.tools.find((t) => t.name === "muninn_context")!;
     expect(context.inputSchema.properties).toHaveProperty("includeSuperseded");
     expect(context.inputSchema.properties).toHaveProperty("include_superseded");
+
+    const verify = response.tools.find(
+      (t) => t.name === "muninn_verify_contract"
+    )!;
+    expect(verify.inputSchema.properties).toHaveProperty("configFile");
+    expect(verify.inputSchema.properties).toHaveProperty("tsconfig");
+    expect(verify.inputSchema.properties).toHaveProperty("config_file");
   });
 
   it("accepts camelCase supersedes in muninn_save and records the predecessor", async () => {

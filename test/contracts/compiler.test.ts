@@ -10,6 +10,7 @@ import {
   createVisualSnippet,
   DEFAULT_COMPILER_OPTIONS,
   TypeValidator,
+  type FormattedDiagnostic,
 } from "../../src/contracts/compiler.js";
 
 describe("TypeScript Compiler API Contract Verification", () => {
@@ -339,6 +340,261 @@ export function broken() {
     });
   });
 
+  describe("tsconfig selection, ambient declarations and environment collapse", () => {
+    function write(relativePath: string, content: string): string {
+      const fullPath = path.join(tempDir, relativePath);
+      fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+      fs.writeFileSync(fullPath, content);
+      return fullPath;
+    }
+
+    function writeJson(relativePath: string, value: unknown): string {
+      return write(relativePath, JSON.stringify(value, null, 2));
+    }
+
+    function fakeTypes(name: string, indexDts: string): void {
+      const dir = path.join(tempDir, "node_modules", "@types", name);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, "package.json"),
+        JSON.stringify({ name: `@types/${name}`, version: "1.0.0", types: "index.d.ts" })
+      );
+      fs.writeFileSync(path.join(dir, "index.d.ts"), indexDts);
+    }
+
+    const testFileBody = (index: number): string =>
+      [
+        'import { readFileSync } from "node:fs";',
+        "",
+        `describe("suite ${index}", () => {`,
+        '  it("works", () => {',
+        '    expect(readFileSync("x")).toBe("x");',
+        '    expect(process.cwd()).toBe("x");',
+        "  });",
+        "});",
+        "",
+      ].join("\n");
+
+    it("selects the nearest tsconfig that includes a monorepo target and honours overrides", () => {
+      writeJson("tsconfig.json", {
+        compilerOptions: {
+          target: "ES2022",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          strict: false,
+        },
+        include: ["packages/**/*.ts"],
+      });
+      writeJson("packages/app/tsconfig.json", {
+        compilerOptions: {
+          target: "ES2022",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          strict: true,
+        },
+        include: ["src/**/*.ts"],
+      });
+      write(
+        "packages/app/src/implicit.ts",
+        "export function identity(value) { return value; }\n"
+      );
+
+      const nearest = verifyTypeScriptContracts(tempDir, [
+        "packages/app/src/implicit.ts",
+      ]);
+      expect(nearest.valid).toBe(false);
+      expect(nearest.diagnostics.some((d) => d.code === "TS7006")).toBe(true);
+      expect(nearest.configFiles).toContain("packages/app/tsconfig.json");
+
+      const overridden = verifyTypeScriptContracts(
+        tempDir,
+        ["packages/app/src/implicit.ts"],
+        { configFile: "tsconfig.json" }
+      );
+      expect(overridden.valid).toBe(true);
+      expect(overridden.configFiles).toContain("tsconfig.json");
+
+      const aliased = verifyTypeScriptContracts(
+        tempDir,
+        ["packages/app/src/implicit.ts"],
+        { tsconfig: "tsconfig.json" }
+      );
+      expect(aliased.valid).toBe(true);
+    });
+
+    it("prefers tsconfig.test.json and resolves local type packages", () => {
+      writeJson("tsconfig.json", {
+        compilerOptions: {
+          target: "ES2022",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          strict: true,
+        },
+        include: ["tests/**/*.ts"],
+      });
+      writeJson("tsconfig.test.json", {
+        compilerOptions: {
+          target: "ES2022",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          strict: true,
+          types: ["node", "jest"],
+        },
+        include: ["tests/**/*.ts"],
+      });
+      fakeTypes(
+        "jest",
+        [
+          "declare function describe(name: string, fn: () => void): void;",
+          "declare function it(name: string, fn: () => void): void;",
+          "declare function expect(value: unknown): { toBe(expected: unknown): void };",
+        ].join("\n")
+      );
+      fakeTypes(
+        "node",
+        [
+          'declare module "node:fs" {',
+          "  export function readFileSync(path: string): string;",
+          "}",
+          "declare var process: { cwd(): string };",
+        ].join("\n")
+      );
+      write("tests/example.test.ts", testFileBody(1));
+
+      const result = verifyTypeScriptContracts(tempDir, [
+        "tests/example.test.ts",
+      ]);
+      expect(result.valid).toBe(true);
+      expect(result.errorsCount).toBe(0);
+      expect(result.configFiles).toContain("tsconfig.test.json");
+      expect(result.environment).toBeUndefined();
+    });
+
+    it("includes ambient .d.ts files when checking one target", () => {
+      writeJson("tsconfig.json", {
+        compilerOptions: {
+          target: "ES2022",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          strict: true,
+        },
+        include: ["src/**/*.ts", "types/**/*.d.ts"],
+      });
+      write("types/globals.d.ts", "declare const APP_VERSION: string;\n");
+      write(
+        "src/use-ambient.ts",
+        "export const version: string = APP_VERSION;\n"
+      );
+
+      const result = verifyTypeScriptContracts(tempDir, [
+        "src/use-ambient.ts",
+      ]);
+      expect(result.valid).toBe(true);
+      expect(result.errorsCount).toBe(0);
+      expect(result.diagnostics).toEqual([]);
+    });
+
+    it("collapses a missing-types cascade across 40 files into one environment diagnostic", () => {
+      writeJson("tsconfig.json", {
+        compilerOptions: {
+          target: "ES2022",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          strict: true,
+          types: ["node", "jest"],
+        },
+        include: ["tests/**/*.ts"],
+      });
+      const targets: string[] = [];
+      for (let index = 1; index <= 40; index++) {
+        targets.push(
+          write(`tests/example-${index}.test.ts`, testFileBody(index))
+        );
+      }
+
+      const result = verifyTypeScriptContracts(tempDir, targets);
+      expect(result.valid).toBe(false);
+      expect(result.errorsCount).toBe(1);
+      expect(result.diagnostics).toHaveLength(1);
+      expect(result.diagnostics[0]).toMatchObject({
+        code: "ENV",
+        category: "error",
+        environment: true,
+        filePath: "tsconfig.json",
+      });
+      expect(result.summary).toEqual({ ENV: 1 });
+      expect(result.truncated).toBe(false);
+      expect(result.environment).toMatchObject({
+        degraded: true,
+        missingTypes: ["node", "jest"],
+        missingNodeModules: true,
+      });
+      expect(result.diagnostics[0].message).toContain("@types/node");
+      expect(result.diagnostics[0].message).toContain("@types/jest");
+      expect(result.diagnostics[0].message).toContain("--tsconfig");
+      expect(result.diagnostics.some((d) => d.code.startsWith("TS"))).toBe(
+        false
+      );
+    });
+
+    it("keeps a real TS2307 contract error with healthy node_modules", () => {
+      fs.mkdirSync(path.join(tempDir, "node_modules"), { recursive: true });
+      writeJson("tsconfig.json", {
+        compilerOptions: {
+          target: "ES2022",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          strict: true,
+        },
+        include: ["src/**/*.ts"],
+      });
+      write(
+        "src/real-import.ts",
+        'import { value } from "does-not-exist";\nexport const x = value;\n'
+      );
+
+      const result = verifyTypeScriptContracts(tempDir, ["src/real-import.ts"]);
+      expect(result.valid).toBe(false);
+      expect(result.diagnostics.some((d) => d.code === "TS2307")).toBe(true);
+      expect(result.diagnostics.every((d) => d.environment !== true)).toBe(true);
+      expect(result.environment).toBeUndefined();
+    });
+
+    it("caps output at 25 diagnostics and keeps the full summary", () => {
+      writeJson("tsconfig.json", {
+        compilerOptions: {
+          target: "ES2022",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          strict: true,
+        },
+        include: ["src/**/*.ts"],
+      });
+      const lines: string[] = [];
+      for (let index = 0; index < 30; index++) {
+        lines.push(`export const n${index}: number = "value-${index}";`);
+      }
+      write("src/many-errors.ts", lines.join("\n") + "\n");
+
+      const result = verifyTypeScriptContracts(tempDir, ["src/many-errors.ts"]);
+      expect(result.valid).toBe(false);
+      expect(result.errorsCount).toBe(30);
+      expect(result.diagnostics).toHaveLength(25);
+      expect(result.truncated).toBe(true);
+      expect(result.summary).toEqual({ TS2322: 30 });
+    });
+
+    it("rejects an explicit tsconfig outside the project root", () => {
+      write("src/ok.ts", "export const ok = true;\n");
+      const result = verifyTypeScriptContracts(tempDir, ["src/ok.ts"], {
+        configFile: "../outside-tsconfig.json",
+      });
+      expect(result.valid).toBe(false);
+      expect(result.diagnostics[0].code).toBe("TS6054");
+      expect(result.diagnostics[0].message).toContain("outside project root");
+    });
+  });
+
   describe("formatDiagnosticsReport & TypeValidator", () => {
     it("formats a clean passing report when contracts are valid", () => {
       const report = formatDiagnosticsReport({
@@ -375,6 +631,39 @@ export function broken() {
       expect(report).toContain("const total: number = 'abc';");
       expect(report).toContain("### Overall gate: 🔴");
       expect(report).toContain("🛑 BLOCKED: TypeScript compilation contract errors found (1 error(s)).");
+    });
+
+    it("renders the code summary, environment marker and truncation note", () => {
+      const diagnostics: FormattedDiagnostic[] = Array.from(
+        { length: 25 },
+        (_, index) => ({
+          filePath: `src/file-${index}.ts`,
+          line: 1,
+          character: 1,
+          code: "TS2322",
+          category: "error",
+          message: "Type 'string' is not assignable to type 'number'.",
+        })
+      );
+      diagnostics[0] = {
+        filePath: "tsconfig.json",
+        line: 1,
+        character: 1,
+        code: "ENV",
+        category: "error",
+        message: "Environment is degraded.",
+        environment: true,
+      };
+      const report = formatDiagnosticsReport({
+        valid: false,
+        errorsCount: 26,
+        diagnostics,
+        summary: { ENV: 1, TS2322: 25 },
+        truncated: true,
+      });
+      expect(report).toContain("Summary: ENV ×1, TS2322 ×25");
+      expect(report).toContain("ENVIRONMENT");
+      expect(report).toContain("+1 more diagnostic(s) omitted");
     });
 
     it("exposes TypeValidator namespace with check and formatReport", () => {

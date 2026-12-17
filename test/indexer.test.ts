@@ -723,6 +723,111 @@ export function getValue(): string { return "val"; }
       }
     });
 
+    it("honours --tsconfig overrides for contract checks", async () => {
+      const config = (strict: boolean): string =>
+        JSON.stringify({
+          compilerOptions: {
+            target: "ES2022",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            strict,
+          },
+        });
+      fs.writeFileSync(path.join(tempDir, "tsconfig.json"), config(false));
+      fs.writeFileSync(
+        path.join(tempDir, "tsconfig.strict.json"),
+        config(true)
+      );
+      fs.writeFileSync(
+        path.join(tempDir, "implicit.ts"),
+        "export function identity(value) { return value; }\n"
+      );
+
+      await handleCheckCommand(["implicit.ts"], { "--project": tempDir });
+      expect(process.exitCode).toBe(0);
+
+      errorSpy.mockClear();
+      logSpy.mockClear();
+      await handleCheckCommand(["implicit.ts"], {
+        "--project": tempDir,
+        "--tsconfig": "tsconfig.strict.json",
+      });
+      expect(process.exitCode).toBe(1);
+      const errorOutput = errorSpy.mock.calls
+        .map((call: unknown[]) => call.join(" "))
+        .join("\n");
+      expect(errorOutput).toContain("TS7006");
+      expect(errorOutput).toContain("contracts check failed");
+    });
+
+    it("prints one ENV diagnostic instead of an ambient cascade", async () => {
+      fs.writeFileSync(
+        path.join(tempDir, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            target: "ES2022",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            strict: true,
+            types: ["node", "jest"],
+          },
+          include: ["tests/**/*.ts"],
+        })
+      );
+      fs.mkdirSync(path.join(tempDir, "tests"), { recursive: true });
+      for (let index = 1; index <= 40; index++) {
+        fs.writeFileSync(
+          path.join(tempDir, "tests", `example-${index}.test.ts`),
+          `describe("suite ${index}", () => { it("works", () => { expect(1).toBe(1); }); });\n`
+        );
+      }
+
+      await handleCheckCommand([], { "--project": tempDir });
+      expect(process.exitCode).toBe(1);
+      const output = errorSpy.mock.calls
+        .map((call: unknown[]) => call.join(" "))
+        .join("\n");
+      expect(output).toContain("Summary: ENV ×1");
+      expect(output).toContain("--tsconfig");
+      expect(output).not.toContain("TS2593");
+      expect(output).not.toContain("TS2304");
+      expect(
+        output.split("\n").filter((line) => line.startsWith("- "))
+      ).toHaveLength(1);
+    });
+
+    it("prints a code summary and caps diagnostics at 25", async () => {
+      fs.writeFileSync(
+        path.join(tempDir, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            target: "ES2022",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            strict: true,
+          },
+          include: ["src/**/*.ts"],
+        })
+      );
+      fs.mkdirSync(path.join(tempDir, "src"), { recursive: true });
+      const lines = Array.from(
+        { length: 30 },
+        (_, index) => `export const n${index}: number = "value-${index}";`
+      );
+      fs.writeFileSync(
+        path.join(tempDir, "src", "many.ts"),
+        lines.join("\n") + "\n"
+      );
+
+      await handleCheckCommand(["src/many.ts"], { "--project": tempDir });
+      expect(process.exitCode).toBe(1);
+      const output = errorSpy.mock.calls
+        .map((call: unknown[]) => call.join(" "))
+        .join("\n");
+      expect(output).toContain("Summary: TS2322 ×30");
+      expect(output).toContain("+5 more diagnostic(s) omitted");
+    });
+
     it("muninn memory index parses and indexes files via CLI handler", async () => {
       const file = path.join(tempDir, "component.ts");
       fs.writeFileSync(
