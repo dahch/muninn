@@ -9,53 +9,38 @@
  */
 import fs from "node:fs";
 import path, { resolve } from "node:path";
+import {
+  MUNINN_DEDICATED_HEADING,
+  MUNINN_DEDICATED_RULES,
+  MUNINN_RULES_BLOCK,
+  MUNINN_RULES_BULLETS,
+  MUNINN_RULES_END,
+  MUNINN_RULES_START,
+  RULES_BULLETS,
+} from "../agent-rules.js";
 import { assertDocPath, checkDocPath, lstatOrUndefined } from "../util/path-safety.js";
 import { safeWriteAtomic } from "./portable.js";
 import type { AgentId, RulesStrategy } from "./registry.js";
 
-export const MUNINN_RULES_START = "<!-- muninn:rules:start -->";
-export const MUNINN_RULES_END = "<!-- muninn:rules:end -->";
+export {
+  MUNINN_DEDICATED_HEADING,
+  MUNINN_DEDICATED_RULES,
+  MUNINN_RULES_BLOCK,
+  MUNINN_RULES_BULLETS,
+  MUNINN_RULES_END,
+  MUNINN_RULES_START,
+  RULES_BULLETS,
+};
+
 export const LEGACY_RULES_START = "<!-- huginn:muninn-rules:start -->";
 export const LEGACY_RULES_END = "<!-- huginn:muninn-rules:end -->";
 
-const RULES_BULLETS = [
-  "- Call `muninn_bootstrap` once at the start of a session to load the project brief. It includes",
-  "  the active decisions and where the last session stopped.",
-  "- Before designing a change, use `muninn_search`, `muninn_explore` and `muninn_graph` instead of",
-  "  reading the repository. `muninn_explore` returns the relevant source, callers and callees.",
-  "- When a session settles something the project should remember — a convention, a tradeoff, a",
-  "  discovered constraint, or a bug that took real work — record it with `muninn_save` before you",
-  "  finish. Use a `topicKey` for anything a later decision could replace, so the newer one supersedes",
-  "  it instead of contradicting it.",
-  "- Before finishing, call `muninn_handoff` with the goal, the current state, the next steps and any",
-  "  open questions. This is required: it is what lets a new session in another agent start without",
-  "  re-reading the project.",
-  "- If the code index is empty or stale, call `muninn_project` with action `index`.",
-  "- Before completing code, use `muninn_verify_contract` to verify the execution contract.",
-];
-
-/**
- * Content of a file Muninn owns end to end. No markers are needed because there
- * is no user prose to preserve; the heading is the ownership signal.
- */
-export const MUNINN_DEDICATED_RULES = [
-  "# Muninn project memory",
-  "",
-  ...RULES_BULLETS,
-  "",
-].join("\n");
-
-export const MUNINN_DEDICATED_HEADING = "# Muninn project memory";
-
-export const MUNINN_RULES_BLOCK = [
-  MUNINN_RULES_START,
-  "## Muninn project memory",
-  "",
-  ...RULES_BULLETS,
-  MUNINN_RULES_END,
-].join("\n");
-
-export type RulesState = "absent" | "present" | "stale" | "malformed";
+export type RulesState =
+  | "absent"
+  | "present"
+  | "outdated"
+  | "stale"
+  | "malformed";
 export type RulesOutcome = "written" | "present" | "stale" | "skipped" | "failed";
 
 export interface RulesTargetOptions {
@@ -188,7 +173,7 @@ function inspectRules(options: RulesTargetOptions): Inspection {
       return { ...base, path: check.path, state: "present", raw };
     }
     if (trimmed.startsWith(MUNINN_DEDICATED_HEADING)) {
-      return { ...base, path: check.path, state: "stale", raw };
+      return { ...base, path: check.path, state: "outdated", raw };
     }
     const error = `${label} ${check.path} exists but is not a Muninn-owned rules file; refusing to overwrite it (move it or use --force)`;
     return {
@@ -241,11 +226,16 @@ function inspectRules(options: RulesTargetOptions): Inspection {
     };
   }
 
+  const managedMatches =
+    managed.range !== undefined &&
+    raw.slice(managed.range.start, managed.range.end) === MUNINN_RULES_BLOCK;
   const state: RulesState =
     legacy.range !== undefined
       ? "stale"
       : managed.range !== undefined
-        ? "present"
+        ? managedMatches
+          ? "present"
+          : "outdated"
         : "absent";
   return {
     ...base,

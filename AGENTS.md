@@ -109,17 +109,27 @@ for the staged setup scope.
 <!-- muninn:rules:start -->
 ## Muninn project memory
 
-- Call `muninn_bootstrap` once at the start of a session to load the project brief. It includes
-  the active decisions and where the last session stopped.
-- Before designing a change, use `muninn_search`, `muninn_explore` and `muninn_graph` instead of
-  reading the repository. `muninn_explore` returns the relevant source, callers and callees.
-- When a session settles something the project should remember — a convention, a tradeoff, a
-  discovered constraint, or a bug that took real work — record it with `muninn_save` before you
-  finish. Use a `topicKey` for anything a later decision could replace, so the newer one supersedes
-  it instead of contradicting it.
-- Before finishing, call `muninn_handoff` with the goal, the current state, the next steps and any
-  open questions. This is required: it is what lets a new session in another agent start without
-  re-reading the project.
-- If the code index is empty or stale, call `muninn_project` with action `index`.
-- Before completing code, use `muninn_verify_contract` to verify the execution contract.
+- **Bootstrap once per session.** Call `muninn_bootstrap` at the start. If it lists DSH workspace projects,
+  or the working directory is not the project, choose the project with `muninn_project` action `use` and
+  its path, then call `muninn_bootstrap` again. A fail-open note (no project, missing database) is not fatal: continue and report it.
+- **Consult memory and the graph before designing or re-reading code.** `muninn_search`: decisions, conventions,
+  past bugs. `muninn_context`: recent observations by category/topic. `muninn_code_search`: literal code.
+  `muninn_explore`/`muninn_graph`: structure, callers/callees, impact, affected tests. `muninn_inspect_symbol`: one symbol. Prefer them to re-reading the repo.
+- **Save what the session settles** with `muninn_save` (valid category): conventions, decisions, constraints,
+  discoveries, costly bugs. Use a stable lowercase dot-namespaced `topicKey` like `style.modules` or
+  `auth.boundary`; `scope` defaults to `project` and is `global` only for cross-project preferences. Add `symbols`/`files`, `agent`/`sessionId`, use `muninn_link_symbol` for one symbol, and search first to avoid duplicate keys.
+- **Supersede explicitly.** If the active key already exists, pass `supersedes: "<key>"`; without it the save
+  is rejected. The previous entry stays intact in history with `superseded_by` and is never deleted.
+- **Read history when a decision changed.** Pass `includeSuperseded: true` to `muninn_search` or
+  `muninn_context` to see older entries and why they changed. For humans use `muninn memory history <key>`,
+  `muninn timeline`, or the TUI audit view.
+- **Hand off before finishing.** Call `muninn_handoff` with the goal, current state, next steps and open
+  questions. This is required: it lets a later session start without re-reading the project.
+- **Keep the graph fresh.** If the code index is empty or stale, call `muninn_project` action `index`; use
+  `muninn_stats` for observation, symbol and edge counts when you need them.
+- **Verify contracts before closing code.** Call `muninn_verify_contract`. A diagnostic with `environment: true`
+  means missing `@types` or `node_modules`, not a broken contract: install the dependencies or pass
+  `--tsconfig`/`configFile`; do not hide it with `@ts-ignore`.
+- **Never edit the SQLite database or memory JSONL by hand.** Read and write through the tools or CLI. If a
+  tool fails, report the failure; do not bypass it.
 <!-- muninn:rules:end -->

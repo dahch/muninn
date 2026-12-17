@@ -474,7 +474,11 @@ export async function handleDoctorCommand(
     warnings.push("Memory exists but is empty: run 'muninn seed' or save the first decision.");
   }
   for (const rules of rulesProbes) {
-    if (rules.state === "malformed" || rules.state === "stale") {
+    if (
+      rules.state === "malformed" ||
+      rules.state === "stale" ||
+      rules.state === "outdated"
+    ) {
       warnings.push(
         `${rules.label} rules: ${rules.state}${rules.error ? ` — ${rules.error}` : ""} (run 'muninn setup --agent ${rules.id}')`
       );
@@ -578,11 +582,13 @@ export async function handleDoctorCommand(
     const label =
       rules.state === "present"
         ? chalk.green("present")
-        : rules.state === "stale"
-          ? chalk.yellow("stale")
-          : rules.state === "malformed"
-            ? chalk.red("malformed")
-            : chalk.dim("not installed");
+        : rules.state === "outdated"
+          ? chalk.yellow("outdated")
+          : rules.state === "stale"
+            ? chalk.yellow("stale")
+            : rules.state === "malformed"
+              ? chalk.red("malformed")
+              : chalk.dim("not installed");
     const ownership =
       rules.strategy === "dedicated" ? "dedicated file" : "marked block";
     console.log(`  ${rules.label.padEnd(28)} ${label} ${chalk.dim(`(${ownership})`)}`);

@@ -154,6 +154,11 @@ function printRulesStatus(status: RulesTargetStatus): void {
   console.log(`  Path:    ${status.path}`);
   console.log(`  State:   ${status.state}`);
   console.log(`  Changed: false`);
+  if (status.state === "outdated") {
+    console.log(
+      "  Note:    managed rules differ from the current version; run setup without --status to refresh"
+    );
+  }
   if (status.error) {
     console.error(chalk.red(`Error: ${sanitizeTerminalText(status.error)}`));
   }
