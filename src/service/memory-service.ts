@@ -103,6 +103,34 @@ export interface ObservationHistory {
   entries: ObservationHistoryEntry[];
 }
 
+export type TimelineEventType = "observation" | "handoff" | "supersession";
+export type TimelineOrder = "asc" | "desc";
+
+export interface TimelineOptions {
+  type?: TimelineEventType | "all" | null;
+  scope?: ObservationScope | "all" | null;
+  order?: TimelineOrder | null;
+  limit?: number | null;
+  projectId?: string | null;
+}
+
+export interface TimelineEvent {
+  /** Id of the record the event derives from. */
+  id: string;
+  type: TimelineEventType;
+  source_type: "observation" | "handoff";
+  timestamp: string;
+  scope: ObservationScope;
+  summary: string;
+  title?: string;
+  category?: string | null;
+  status?: string;
+  key?: string | null;
+  replaces_id?: string | null;
+  replaces_title?: string | null;
+  project_id?: string;
+}
+
 export interface SaveObservationInput {
   category: ObservationCategory | string;
   title: string;
@@ -424,6 +452,7 @@ export interface IMemoryService {
     key: string,
     options?: ObservationHistoryOptions
   ): ObservationHistory;
+  getTimeline(options?: TimelineOptions): TimelineEvent[];
   dedupObservations(options?: DedupOptions): DedupReport;
   linkSymbol(
     inputOrObsId: LinkSymbolInput | string,
@@ -694,6 +723,12 @@ function compareObservationNewestFirst(
   const byCreated = timestampMillis(right.created_at) - timestampMillis(left.created_at);
   if (byCreated !== 0) return byCreated;
   return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
+
+function timelineText(value: string, maxChars = 160): string {
+  const flat = value.replace(/\s+/g, " ").trim();
+  if (flat.length <= maxChars) return flat;
+  return `${flat.slice(0, maxChars - 1).trimEnd()}…`;
 }
 
 /**
@@ -3134,6 +3169,179 @@ export class MemoryService implements IMemoryService {
       }
     }
     return [...byId.values()];
+  }
+
+  /**
+   * Derives a chronological activity feed from observations, handoffs and the
+   * supersession links they already store. No table is written for this view.
+   */
+  public getTimeline(options: TimelineOptions = {}): TimelineEvent[] {
+    const type = options.type ?? "all";
+    if (
+      type !== "all" &&
+      type !== "observation" &&
+      type !== "handoff" &&
+      type !== "supersession"
+    ) {
+      throw new Error(
+        `Invalid timeline type "${type}"; expected "observation", "handoff", "supersession" or "all"`
+      );
+    }
+    const scope = resolveObservationScope(options.scope);
+    const order = options.order ?? "desc";
+    if (order !== "asc" && order !== "desc") {
+      throw new Error(`Invalid timeline order "${order}"; expected "asc" or "desc"`);
+    }
+    const limit = clampObservationLimit(options.limit, 50);
+    const projectId = options.projectId ?? this._currentProject.id;
+    const events: TimelineEvent[] = [];
+
+    const addObservationEvents = (
+      rows: Observation[],
+      eventScope: ObservationScope
+    ): void => {
+      const titles = new Map(rows.map((row) => [row.id, row.title]));
+      for (const row of rows) {
+        events.push({
+          id: row.id,
+          type: "observation",
+          source_type: "observation",
+          timestamp: row.created_at,
+          scope: eventScope,
+          summary: timelineText(`${row.category}: ${row.title}`),
+          title: row.title,
+          category: row.category,
+          status: row.status,
+          key: row.topic_key,
+          project_id: row.project_id,
+        });
+        if (row.status === "superseded" && row.superseded_by) {
+          const replacement = titles.get(row.superseded_by);
+          events.push({
+            id: row.id,
+            type: "supersession",
+            source_type: "observation",
+            timestamp: row.updated_at,
+            scope: eventScope,
+            summary: timelineText(
+              `${row.title} -> ${replacement ?? row.superseded_by}`
+            ),
+            title: row.title,
+            category: row.category,
+            status: row.status,
+            key: row.topic_key,
+            replaces_id: row.superseded_by,
+            replaces_title: replacement ?? null,
+            project_id: row.project_id,
+          });
+        }
+      }
+    };
+
+    if (scope === "project" || scope === "all") {
+      const projectSupersedes = observationColumnOrNull(this._db, "supersedes");
+      const observations = this._db
+        .prepare<[string], Observation>(
+          `SELECT id, project_id, category, title, content, topic_key, status,
+                  superseded_by, ${projectSupersedes}, scope, agent, session_id, tags, files,
+                  created_at, updated_at
+           FROM observations
+           WHERE project_id = ? AND scope = 'project'
+           ORDER BY created_at ASC, rowid ASC`
+        )
+        .all(projectId);
+      addObservationEvents(observations, "project");
+
+      const handoffs = this._db
+        .prepare<
+          [string],
+          {
+            id: string;
+            project_id: string;
+            goal: string;
+            status: string;
+            superseded_by: string | null;
+            created_at: string;
+            updated_at: string;
+          }
+        >(
+          `SELECT id, project_id, goal, status, superseded_by, created_at, updated_at
+           FROM handoffs
+           WHERE project_id = ?
+           ORDER BY created_at ASC, rowid ASC`
+        )
+        .all(projectId);
+      const handoffById = new Map(handoffs.map((handoff) => [handoff.id, handoff]));
+      for (const handoff of handoffs) {
+        events.push({
+          id: handoff.id,
+          type: "handoff",
+          source_type: "handoff",
+          timestamp: handoff.created_at,
+          scope: "project",
+          summary: timelineText(handoff.goal),
+          title: handoff.goal,
+          status: handoff.status,
+          project_id: handoff.project_id,
+        });
+        if (handoff.status === "superseded" && handoff.superseded_by) {
+          const replacement = handoffById.get(handoff.superseded_by);
+          events.push({
+            id: handoff.id,
+            type: "supersession",
+            source_type: "handoff",
+            timestamp: handoff.updated_at,
+            scope: "project",
+            summary: timelineText(
+              `Handoff: ${handoff.goal} -> ${
+                replacement?.goal ?? handoff.superseded_by
+              }`
+            ),
+            title: handoff.goal,
+            status: handoff.status,
+            replaces_id: handoff.superseded_by,
+            replaces_title: replacement?.goal ?? null,
+            project_id: handoff.project_id,
+          });
+        }
+      }
+    }
+
+    if (scope === "global" || scope === "all") {
+      const globalDb = this.openGlobalReadOnly();
+      if (globalDb) {
+        try {
+          const globalSupersedes = observationColumnOrNull(globalDb, "supersedes");
+          const observations = globalDb
+            .prepare<[], Observation>(
+              `SELECT id, project_id, category, title, content, topic_key, status,
+                      superseded_by, ${globalSupersedes}, scope, agent, session_id, tags, files,
+                      created_at, updated_at
+               FROM observations
+               WHERE scope = 'global'
+               ORDER BY created_at ASC, rowid ASC`
+            )
+            .all();
+          addObservationEvents(observations, "global");
+        } finally {
+          globalDb.close();
+        }
+      }
+    }
+
+    const filtered =
+      type === "all" ? events : events.filter((event) => event.type === type);
+    filtered.sort((left, right) => {
+      const delta =
+        timestampMillis(right.timestamp) - timestampMillis(left.timestamp);
+      if (delta !== 0) return order === "desc" ? delta : -delta;
+      const leftKey = `${left.timestamp}\u0000${left.id}\u0000${left.type}`;
+      const rightKey = `${right.timestamp}\u0000${right.id}\u0000${right.type}`;
+      if (leftKey === rightKey) return 0;
+      const ascending = leftKey < rightKey ? -1 : 1;
+      return order === "desc" ? -ascending : ascending;
+    });
+    return filtered.slice(0, limit);
   }
 
   /**

@@ -26,6 +26,7 @@ import { handleDoctorCommand } from "./commands/doctor.js";
 import { handleRestoreCommand, handleSnapshotCommand } from "./commands/snapshot.js";
 import { handleHookCommand } from "./commands/hook.js";
 import { handleHooksCommand } from "./commands/hooks.js";
+import { handleTimelineCommand } from "./commands/timeline.js";
 
 export const VERSION = "0.5.0";
 
@@ -110,11 +111,17 @@ export function usage(): string {
 
 Usage:
   muninn memory init [--db <path>] [--project <path>] [--no-marker]
+  muninn memory save --category <cat> --title <t> --content <c>
+        [--key <k>] [--supersedes <k>] [--scope project|global] [--json]
+  muninn memory list [--key <k>] [--category <cat>] [--history <k>]
+        [--scope project|global|all] [--limit <n>] [--json]
   muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>]
   muninn memory sync [--import] [--file <path>] [--project <path>]
   muninn memory index [files...] [--project <path>] [--db <path>]
   muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all] [--db <path>]
   muninn memory handoff [status|--goal <t> --state <s>|--close]
+  muninn timeline [--type observation|handoff|supersession|all]
+        [--scope project|global|all] [--order asc|desc] [--limit <n>] [--json]
   muninn seed [--project <path>] [--dry-run] [--json]
   muninn index [--project <path>] [--full] [--watch] [--json] [--max-files <n>] [--no-treesitter]
   muninn graph <relation> <symbol|file> [--depth <n>] [--limit <n>] [--json]
@@ -136,7 +143,9 @@ Usage:
                [--portable|--no-portable] [--no-rules] [--force] [--dry-run] [--status]
 
 Commands:
-  memory   query and manage the persistent codebase memory (init, search, sync, index, brief, handoff)
+  memory   query and manage the persistent codebase memory (init, save, list, search,
+           sync, index, brief, handoff)
+  timeline derive chronological activity from observations, handoffs and supersessions
   seed     bootstrap memory from README, ADRs, manifests and the directory tree
   index    build or refresh the incremental code graph
   graph    query the code graph (search, node, callers, callees, impact, cycles, tests)
@@ -196,6 +205,13 @@ export async function main(argv: string[]): Promise<void> {
       subcommand,
       args as Record<string, string | boolean | undefined>,
       positionals.slice(1),
+    );
+    return;
+  }
+
+  if (command === "timeline") {
+    await handleTimelineCommand(
+      args as Record<string, string | boolean | undefined>
     );
     return;
   }
