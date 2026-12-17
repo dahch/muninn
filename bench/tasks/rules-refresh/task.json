@@ -1,0 +1,20 @@
+{
+  "id": "rules-refresh",
+  "title": "Refresh outdated managed rules during setup",
+  "type": "refactor",
+  "baseRef": "106cd81967234135448b388c852aee85e72d7d6e",
+  "solutionRef": "5ab12123649a9892760c50c5089da4a5b3f5dd5a",
+  "solutionSubject": "feat(setup): refresh outdated rules from the shared source",
+  "prompt": "prompt.md",
+  "seed": "seed.json",
+  "maxTurns": 40,
+  "timeoutMs": 600000,
+  "checks": [
+    {
+      "id": "rules",
+      "type": "vitest",
+      "file": "checks/rules-refresh.test.ts",
+      "timeoutMs": 120000
+    }
+  ]
+}

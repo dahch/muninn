@@ -1,0 +1,23 @@
+[
+  {
+    "kind": "observation",
+    "category": "decision",
+    "key": "memory.append-only",
+    "title": "Memory is append-only",
+    "content": "A save with an existing active topicKey is rejected unless it explicitly supersedes that key. The predecessor stays in history as superseded; never delete or silently overwrite it. The new row records the predecessor id in supersedes."
+  },
+  {
+    "kind": "observation",
+    "category": "convention",
+    "key": "memory.supersession-surface",
+    "title": "Supersession is visible on both surfaces",
+    "content": "Default search/context/list exclude superseded observations; includeSuperseded opts in. The CLI uses --supersedes and --history; the MCP schema keeps camelCase and snake_case aliases validated by Zod."
+  },
+  {
+    "kind": "observation",
+    "category": "constraint",
+    "key": "memory.supersession-transaction",
+    "title": "One transaction per version",
+    "content": "The new observation and the predecessor's superseded_by update happen in one SQLite transaction. The migration adds the supersedes column idempotently and keeps the schema.sql/SCHEMA_SQL fallback byte-identical."
+  }
+]

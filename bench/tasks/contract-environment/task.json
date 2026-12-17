@@ -1,0 +1,20 @@
+{
+  "id": "contract-environment",
+  "title": "Separate contract errors from environment noise",
+  "type": "bugfix",
+  "baseRef": "c1b1e26116e5c8008b8f1db07f4da5c488655d10",
+  "solutionRef": "c159ac6ccf0a25328cfd47545a0158fb15700867",
+  "solutionSubject": "fix(contracts): select per-file tsconfigs and collapse ambient noise",
+  "prompt": "prompt.md",
+  "seed": "seed.json",
+  "maxTurns": 70,
+  "timeoutMs": 1200000,
+  "checks": [
+    {
+      "id": "compiler",
+      "type": "vitest",
+      "file": "checks/contract-environment.test.ts",
+      "timeoutMs": 180000
+    }
+  ]
+}

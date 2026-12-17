@@ -1,0 +1,23 @@
+[
+  {
+    "kind": "observation",
+    "category": "decision",
+    "key": "rules.source-of-truth",
+    "title": "One source of truth for agent instructions",
+    "content": "The setup rules and the MCP initialize instructions must derive from the same bullets. Do not maintain a second tool list; every registered MCP tool must be named in the shared text."
+  },
+  {
+    "kind": "observation",
+    "category": "convention",
+    "key": "rules.markers",
+    "title": "Rules file shapes",
+    "content": "Marked blocks use <!-- muninn:rules:start --> and <!-- muninn:rules:end --> around '## Muninn project memory'. Dedicated files start with '# Muninn project memory', have no markers, and are owned end to end."
+  },
+  {
+    "kind": "observation",
+    "category": "constraint",
+    "key": "rules.stability",
+    "title": "Rules text is installed into user files",
+    "content": "Keep each bullet to 1-3 wrapped lines. The setup writer and server instructions must stay byte-identical to the shared source so existing installs can be compared and refreshed."
+  }
+]

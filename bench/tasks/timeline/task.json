@@ -1,0 +1,26 @@
+{
+  "id": "timeline",
+  "title": "Derived chronological activity timeline",
+  "type": "feature",
+  "baseRef": "5e8020b15da3ad3f2e57bfeedf5dd2dc0db592b3",
+  "solutionRef": "9533131c596c21bcfba324efefa9263d78d5a14b",
+  "solutionSubject": "feat(timeline): derive chronological activity from existing records",
+  "prompt": "prompt.md",
+  "seed": "seed.json",
+  "maxTurns": 60,
+  "timeoutMs": 900000,
+  "checks": [
+    {
+      "id": "service",
+      "type": "vitest",
+      "file": "checks/timeline-service.test.ts",
+      "timeoutMs": 120000
+    },
+    {
+      "id": "cli",
+      "type": "vitest",
+      "file": "checks/timeline-cli.test.ts",
+      "timeoutMs": 120000
+    }
+  ]
+}

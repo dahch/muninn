@@ -1,0 +1,23 @@
+[
+  {
+    "kind": "observation",
+    "category": "decision",
+    "key": "contracts.environment",
+    "title": "Environment diagnostics are not contract failures",
+    "content": "A diagnostic with environment: true means the compiler could not resolve @types or node_modules, not that the project contract is broken. Report it once with an install hint; do not hide it with @ts-ignore and do not turn every file into a separate contract error."
+  },
+  {
+    "kind": "observation",
+    "category": "convention",
+    "key": "contracts.tsconfig-selection",
+    "title": "Select the nearest tsconfig per target",
+    "content": "Prefer tsconfig.test.json/tsconfig.spec.json for test files, fall back to the nearest tsconfig that includes the target, and let an explicit tsconfig/configFile override win. Overrides resolve against the project root and must not escape it."
+  },
+  {
+    "kind": "observation",
+    "category": "bug",
+    "key": "contracts.ambient-cascade",
+    "title": "Missing types produced a diagnostic flood",
+    "content": "A missing-types cascade across many test files used to produce dozens of TS2307/TS2688 diagnostics. Collapse the ambient noise into one ENV diagnostic, keep the full counts in the summary, and keep real project imports as TS2307."
+  }
+]

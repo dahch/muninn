@@ -1,0 +1,21 @@
+[
+  {
+    "kind": "observation",
+    "category": "decision",
+    "key": "rules.freshness",
+    "title": "Managed rules are compared byte-for-byte",
+    "content": "A managed marked block or dedicated file that differs from the current shared rules is outdated, not present or stale. Setup refreshes it in place and preserves the surrounding user prose."
+  },
+  {
+    "kind": "observation",
+    "category": "convention",
+    "key": "rules.readonly-status",
+    "title": "Status and dry-run never write",
+    "content": "--status and --dry-run report the state without touching the file; a normal setup writes the managed content and a second run is byte-for-byte idempotent. Doctor should warn when the rules are outdated."
+  },
+  {
+    "kind": "handoff",
+    "goal": "Refresh outdated managed rules",
+    "state": "The shared rules source exists at this base. The next step is to re-export it from the setup writer, compare managed content, add the outdated state and refresh in place. Dedicated files are owned end to end; marked blocks preserve user prose."
+  }
+]

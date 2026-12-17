@@ -1,0 +1,21 @@
+[
+  {
+    "kind": "observation",
+    "category": "decision",
+    "key": "timeline.projection",
+    "title": "Timeline is a read-only projection",
+    "content": "Derive chronology from existing observations, handoffs and supersession links. Do not add a timeline table or migration; ordering uses created_at and updated_at, and a supersession is timestamped at the superseded row's updated_at."
+  },
+  {
+    "kind": "observation",
+    "category": "convention",
+    "key": "timeline.scope",
+    "title": "Timeline scope rules",
+    "content": "Handoffs are project-only. Global scope covers global observations and their supersessions. Scope all combines both but still excludes global handoffs. The JSON surface keeps snake_case fields."
+  },
+  {
+    "kind": "handoff",
+    "goal": "Add the derived timeline and its CLI",
+    "state": "Memory versioning and handoffs already exist at this base. The next step is a read-only projection plus a CLI. Keep the existing memory service behavior and JSON compatibility intact."
+  }
+]

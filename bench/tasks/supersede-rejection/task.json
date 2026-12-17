@@ -1,0 +1,26 @@
+{
+  "id": "supersede-rejection",
+  "title": "Reject silent duplicate keys and keep memory history",
+  "type": "behavior",
+  "baseRef": "a803b66c36a6111f042cd9004433a5b2f8609547",
+  "solutionRef": "5e8020b15da3ad3f2e57bfeedf5dd2dc0db592b3",
+  "solutionSubject": "feat(memory): add append-only supersession with --supersedes",
+  "prompt": "prompt.md",
+  "seed": "seed.json",
+  "maxTurns": 70,
+  "timeoutMs": 1200000,
+  "checks": [
+    {
+      "id": "service",
+      "type": "vitest",
+      "file": "checks/supersede-service.test.ts",
+      "timeoutMs": 180000
+    },
+    {
+      "id": "cli",
+      "type": "vitest",
+      "file": "checks/supersede-cli.test.ts",
+      "timeoutMs": 120000
+    }
+  ]
+}
