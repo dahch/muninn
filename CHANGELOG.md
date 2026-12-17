@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.6.0
+
+Muninn 0.6.0 (2026-12-17) turns the graph and the memory into a versioned, inspectable record.
+The code graph now understands Terraform/HCL, YAML (GitHub Actions, Kubernetes, Compose and generic),
+Dockerfile/Containerfile and Makefile structures without new dependencies; observations are
+append-only with explicit supersession; a derived timeline and an interactive TUI make the history
+auditable; contract verification stops mistaking missing ambient types for code errors; and the agent
+rules now describe all thirteen tools and refresh themselves when they drift.
+
 ### Added
 
 - **Structural Tier C for configuration languages.** Terraform/HCL, YAML, Dockerfile/Containerfile
@@ -64,6 +73,54 @@
   `--supersedes <key>` and `--history <key>`. Superseding a missing or already-superseded key also
   fails instead of being ignored. Existing databases with legacy duplicate active rows keep working
   and can retire them with one explicit supersession; every row remains in history.
+
+### Upgrading existing projects
+
+1. **Update the package.** Install the release globally:
+   ```sh
+   npm install -g @dahch/muninn@0.6.0
+   ```
+   For a project-local install, update the `@dahch/muninn` dependency instead.
+2. **Let the schema migrate.** The first command that opens the project database migrates it to v6
+   automatically. The migration is idempotent and preserves existing rows: active entries stay
+   current, and legacy duplicate active keys keep working until you supersede them. Do not edit the
+   SQLite file by hand. To inspect and optionally retire seeded duplicates:
+   ```sh
+   muninn memory dedup --dry-run --project .
+   muninn memory dedup --project .
+   ```
+3. **Re-index the graph once.** `INDEXER_VERSION` is 3, so the next refresh performs one full
+   re-index; trigger it explicitly with `muninn index --project .` (add `--full` to force every
+   file). Terraform/HCL, YAML (GitHub Actions, Kubernetes, Compose and generic), Dockerfile/
+   Containerfile and Makefile files now appear in the graph. The MCP server detects stale graphs
+   automatically, and `muninn hook after-edit` does the same when that hook is installed.
+4. **Refresh agent rules.** Check the selected agent, rewrite Muninn's rules, and restart the MCP
+   client so it reloads the `initialize` instructions:
+   ```sh
+   muninn setup --components rules --agent cursor --project . --status
+   muninn setup --components rules --agent cursor --project .
+   muninn doctor --project .
+   ```
+   `--status` and `doctor` now report `outdated` when the installed block or dedicated file differs
+   from the current rules; the normal setup run rewrites only Muninn's own content. Repeat in every
+   project and commit the changed rules file when it is tracked (for example `AGENTS.md`,
+   `.cursorrules`, `.claude/rules/muninn.md` or `.windsurf/rules/muninn.md`).
+5. **Adopt versioned memory.** A second active write for the same key now requires an explicit
+   replacement:
+   ```sh
+   muninn memory save --category convention --title "Prefer small modules" \
+     --content "..." --key style.modules --supersedes style.modules
+   ```
+   In MCP, pass `supersedes: "<key>"`. Inspect the chain with
+   `muninn memory list --history <key>`, `muninn timeline --project .`, or the interactive
+   `muninn tui --project .` (the TUI needs a TTY; `--script` is for non-interactive rendering).
+   MCP `muninn_search` and `muninn_context` accept `includeSuperseded: true`.
+6. **Re-run contract checks.** `muninn check --project .` (optionally with file paths) selects the
+   nearest tsconfig that includes each target, preferring `tsconfig.test.json` or
+   `tsconfig.spec.json` for tests. Use `--tsconfig <path>` for an explicit override; MCP uses
+   `configFile` or `tsconfig`. A diagnostic with `environment: true` means missing type definitions
+   or `node_modules`: install the dependencies or point at the right tsconfig. Do not hide it with
+   `@ts-ignore`; real contract errors still fail.
 
 ## 0.5.0
 
