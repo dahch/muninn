@@ -65,11 +65,72 @@ export function findSourceFiles(dir: string): string[] {
   return results;
 }
 
+function stringOption(
+  args: Record<string, string | boolean | undefined>,
+  name: string
+): string | undefined {
+  return typeof args[name] === "string" ? args[name] : undefined;
+}
+
+function rejectBareFlags(
+  args: Record<string, string | boolean | undefined>,
+  names: string[]
+): void {
+  for (const name of names) {
+    if (args[name] === true) {
+      throw new Error(`${name} requires a value`);
+    }
+  }
+}
+
+function splitListOption(value: string | undefined): string[] {
+  if (!value) return [];
+  return value
+    .split(/[;,]\s*/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function numericOption(
+  value: string | boolean | undefined,
+  name: string,
+  fallback?: number
+): number | undefined {
+  if (value === undefined) return fallback;
+  if (typeof value !== "string") {
+    throw new Error(`${name} requires a positive integer`);
+  }
+  const parsed = Math.floor(Number(value));
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    throw new Error(`${name} requires a positive integer`);
+  }
+  return parsed;
+}
+
+function scopeOption(
+  value: string | undefined,
+  allowAll: boolean
+): "project" | "global" | "all" {
+  const scope = (value ?? "project").trim().toLowerCase();
+  if (scope === "project" || scope === "global") return scope;
+  if (allowAll && scope === "all") return "all";
+  throw new Error(
+    allowAll
+      ? "--scope must be project, global or all"
+      : "--scope must be project or global"
+  );
+}
+
 export function printMemoryUsage(): void {
   console.log(`muninn memory — Persistent codebase memory across spec-build cycles
 
 Usage:
   muninn memory init [--db <path>] [--project <path>]
+  muninn memory save --category <cat> --title <t> --content <c>
+        [--key <k>] [--supersedes <k>] [--scope project|global]
+        [--agent <name>] [--session <id>] [--tags a,b] [--files a,b] [--json]
+  muninn memory list [--key <k>] [--category <cat>] [--history <k>]
+        [--scope project|global|all] [--limit <n>] [--json]
   muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>] [--global]
   muninn memory sync [--import] [--file <path>] [--project <path>]
   muninn memory index [files...] [--project <path>] [--db <path>]
@@ -79,6 +140,9 @@ Usage:
 
 Subcommands:
   init     Initialize SQLite database and verify schema
+  save     Append a memory entry; --supersedes replaces an active key without
+           deleting the previous entry from history
+  list     List current (active) entries, or one key's full history with --history
   search   Search observations with BM25 relevance ranking
   sync     Export observations to disk (.jsonl) or import with --import
   index    Index AST symbols and dependencies into Muninn memory
@@ -86,6 +150,10 @@ Subcommands:
            complete brief past the 20,000-character numeric ceiling)
   handoff  Save, read or close the session handoff ("where we left off")
   dedup    Mark redundant observations superseded (seeded copies, identical bodies)
+
+A key is unique among active entries of the same category in a project. Writing a
+second active entry with the same key without --supersedes is rejected; use
+--history <key> to inspect the chain.
 `);
 }
 
@@ -197,6 +265,165 @@ export async function handleMemoryCommand(
     return;
   }
 
+  if (subcommand === "save") {
+    const service = new MemoryService({ dbPath, projectRoot });
+    try {
+      rejectBareFlags(args, [
+        "--category",
+        "--title",
+        "--content",
+        "--key",
+        "--supersedes",
+        "--scope",
+        "--agent",
+        "--session",
+        "--tags",
+        "--files",
+      ]);
+      const category = stringOption(args, "--category")?.trim();
+      const title = stringOption(args, "--title");
+      const content = stringOption(args, "--content");
+      if (!category) throw new Error("--category is required");
+      if (!title || !title.trim()) {
+        throw new Error("--title is required and cannot be empty");
+      }
+      if (!content || !content.trim()) {
+        throw new Error("--content is required and cannot be empty");
+      }
+      const key = stringOption(args, "--key")?.trim() || undefined;
+      const supersedes = stringOption(args, "--supersedes")?.trim() || undefined;
+      const scope = scopeOption(stringOption(args, "--scope"), false) as
+        | "project"
+        | "global";
+      const observation = service.saveObservation({
+        category,
+        title: title.trim(),
+        content,
+        topicKey: key ?? null,
+        supersedes: supersedes ?? null,
+        scope,
+        agent: stringOption(args, "--agent"),
+        sessionId: stringOption(args, "--session"),
+        tags: splitListOption(stringOption(args, "--tags")),
+        files: splitListOption(stringOption(args, "--files")),
+      });
+      if (args["--json"]) {
+        console.log(JSON.stringify(observation, null, 2));
+        return;
+      }
+      console.log(
+        chalk.green(
+          `✔ Saved [${observation.category}] "${observation.title}" (id: ${observation.id}${observation.topic_key ? `, key: ${observation.topic_key}` : ""})`
+        )
+      );
+      if (observation.supersedes) {
+        console.log(chalk.dim(`  Supersedes: ${observation.supersedes}`));
+      }
+    } catch (err: unknown) {
+      console.error(
+        chalk.red(`Error: ${err instanceof Error ? err.message : String(err)}`)
+      );
+      process.exitCode = 1;
+    } finally {
+      service.close?.();
+    }
+    return;
+  }
+
+  if (subcommand === "list") {
+    const service = new MemoryService({ dbPath, projectRoot });
+    try {
+      rejectBareFlags(args, ["--history", "--key", "--category", "--scope", "--limit"]);
+      const historyKey = stringOption(args, "--history")?.trim();
+      const key = stringOption(args, "--key")?.trim() || undefined;
+      const category = stringOption(args, "--category")?.trim() || undefined;
+      const scope = scopeOption(stringOption(args, "--scope"), true);
+      const limit = numericOption(args["--limit"], "--limit");
+
+      if (historyKey) {
+        const history = service.getObservationHistory(historyKey, {
+          category,
+          scope,
+        });
+        if (args["--json"]) {
+          console.log(JSON.stringify(history, null, 2));
+          return;
+        }
+        if (history.entries.length === 0) {
+          console.log(`No history found for key "${historyKey}".`);
+          return;
+        }
+        console.log(
+          chalk.bold(
+            `History for key "${historyKey}" (oldest first, ${history.entries.length} entries)`
+          )
+        );
+        for (const entry of history.entries) {
+          const marker = entry.is_current
+            ? chalk.green("(current)")
+            : chalk.yellow(`(${entry.status})`);
+          console.log(
+            `\n${chalk.dim(entry.created_at)} ${marker} ${chalk.cyan(`[${entry.category.toUpperCase()}]`)} ${chalk.bold(entry.title)}`
+          );
+          console.log(
+            `  ${chalk.dim("ID:")} ${entry.id}  ${chalk.dim("scope:")} ${entry.scope ?? "project"}`
+          );
+          console.log(
+            `  ${chalk.dim("supersedes:")} ${entry.supersedes ?? "-"}  ${chalk.dim("superseded_by:")} ${entry.superseded_by ?? "-"}`
+          );
+          const preview =
+            entry.content.length > 150
+              ? `${entry.content.slice(0, 147)}...`
+              : entry.content;
+          console.log(`  ${preview.replace(/\n/g, " ")}`);
+        }
+        return;
+      }
+
+      const entries = service.listObservations({
+        key,
+        category,
+        scope,
+        limit,
+      });
+      if (args["--json"]) {
+        console.log(JSON.stringify(entries, null, 2));
+        return;
+      }
+      if (entries.length === 0) {
+        console.log("No active observations found.");
+        return;
+      }
+      console.log(
+        chalk.bold(`Active memory (${scope}, ${entries.length} entries)`)
+      );
+      for (const entry of entries) {
+        const marker = entry.is_current
+          ? chalk.green("(current)")
+          : chalk.yellow(`(${entry.status})`);
+        console.log(
+          `\n${marker} ${chalk.cyan(`[${entry.category.toUpperCase()}]`)} ${chalk.bold(entry.title)}`
+        );
+        console.log(
+          `  ${chalk.dim("ID:")} ${entry.id}  ${chalk.dim("scope:")} ${entry.scope ?? "project"}${entry.topic_key ? `  ${chalk.dim("key:")} ${entry.topic_key}` : ""}`
+        );
+        const preview =
+          entry.content.length > 150
+            ? `${entry.content.slice(0, 147)}...`
+            : entry.content;
+        console.log(`  ${preview.replace(/\n/g, " ")}`);
+      }
+    } catch (err: unknown) {
+      console.error(
+        chalk.red(`Error: ${err instanceof Error ? err.message : String(err)}`)
+      );
+      process.exitCode = 1;
+    } finally {
+      service.close?.();
+    }
+    return;
+  }
+
   if (subcommand === "search") {
     const queryPositional =
       positionals?.[0] ??
@@ -243,7 +470,12 @@ export async function handleMemoryCommand(
       for (const obs of results) {
         const categoryTag = chalk.cyan(`[${obs.category.toUpperCase()}]`);
         const rankScore = chalk.gray(`(score: ${obs.rank.toFixed(3)})`);
-        console.log(`\n${categoryTag} ${chalk.bold(obs.title)} ${rankScore}`);
+        const statusTag = obs.status === "active"
+          ? chalk.green("(current)")
+          : chalk.yellow(`(${obs.status})`);
+        console.log(
+          `\n${categoryTag} ${chalk.bold(obs.title)} ${statusTag} ${rankScore}`
+        );
 
         if (obs.topic_key) {
           console.log(`  ${chalk.dim("Topic:")} ${obs.topic_key}`);

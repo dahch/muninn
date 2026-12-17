@@ -72,13 +72,53 @@ export interface ObservationWithEntities extends Observation {
   entities: Entity[];
 }
 
+export type ObservationScope = "project" | "global";
+
+export interface ListObservationsOptions {
+  key?: string | null;
+  category?: ObservationCategory | string | null;
+  /** `project` (default), `global`, or both. */
+  scope?: ObservationScope | "all" | null;
+  includeSuperseded?: boolean | null;
+  limit?: number | null;
+}
+
+export interface ObservationListItem extends ObservationWithEntities {
+  /** `status === "active"`; exposed so every listing can label the current entry. */
+  is_current: boolean;
+}
+
+export interface ObservationHistoryOptions {
+  category?: ObservationCategory | string | null;
+  scope?: ObservationScope | "all" | null;
+}
+
+export interface ObservationHistoryEntry extends ObservationWithEntities {
+  is_current: boolean;
+}
+
+export interface ObservationHistory {
+  key: string;
+  category: string | null;
+  entries: ObservationHistoryEntry[];
+}
+
 export interface SaveObservationInput {
   category: ObservationCategory | string;
   title: string;
   content: string;
   topicKey?: string | null;
   topic_key?: string | null;
+  /**
+   * Key of the active entry this new observation replaces. The previous entry
+   * stays in the database as `superseded`; the new one becomes current and
+   * records the predecessor id in its `supersedes` column.
+   */
+  supersedes?: string | null;
+  supersedes_key?: string | null;
+  /** Backwards-compatible alias of `supersedes`. */
   supersedesTopicKey?: string | null;
+  /** Backwards-compatible alias of `supersedes` (snake_case). */
   supersedes_topic_key?: string | null;
   projectId?: string;
   project_id?: string;
@@ -379,6 +419,11 @@ export interface IMemoryService {
   saveObservation(input: SaveObservationInput): ObservationWithEntities;
   search(options: SearchOptions): SearchResult[];
   getContext(options?: ContextOptions): ObservationWithEntities[];
+  listObservations(options?: ListObservationsOptions): ObservationListItem[];
+  getObservationHistory(
+    key: string,
+    options?: ObservationHistoryOptions
+  ): ObservationHistory;
   dedupObservations(options?: DedupOptions): DedupReport;
   linkSymbol(
     inputOrObsId: LinkSymbolInput | string,
@@ -609,6 +654,72 @@ function normalizeForDuplicateCheck(value: string): string {
   return value.trim().replace(/\s+/g, " ").toLocaleLowerCase();
 }
 
+function clampObservationLimit(
+  value: number | null | undefined,
+  fallback: number
+): number {
+  const parsed =
+    typeof value === "number" && Number.isFinite(value)
+      ? Math.floor(value)
+      : fallback;
+  return Math.min(Math.max(parsed, 1), 500);
+}
+
+function resolveObservationScope(
+  value: ObservationScope | "all" | null | undefined
+): ObservationScope | "all" {
+  if (value === undefined || value === null) return "project";
+  if (value === "project" || value === "global" || value === "all") return value;
+  throw new Error(`Invalid scope "${value}"; expected "project", "global" or "all"`);
+}
+
+/** Parse SQLite's `YYYY-MM-DD HH:MM:SS` and ISO timestamps into epoch millis. */
+function timestampMillis(value: string | null | undefined): number {
+  if (!value) return 0;
+  const text = String(value).trim();
+  if (!text) return 0;
+  const withT = text.includes("T") ? text : text.replace(" ", "T");
+  const withZone = /[zZ]|[+-]\d{2}:?\d{2}$/.test(withT) ? withT : `${withT}Z`;
+  const parsed = Date.parse(withZone);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/** Newest first, with a stable id tie-break. */
+function compareObservationNewestFirst(
+  left: Observation,
+  right: Observation
+): number {
+  const byUpdated = timestampMillis(right.updated_at) - timestampMillis(left.updated_at);
+  if (byUpdated !== 0) return byUpdated;
+  const byCreated = timestampMillis(right.created_at) - timestampMillis(left.created_at);
+  if (byCreated !== 0) return byCreated;
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
+
+/**
+ * Select expression for a column that may be missing when a database is opened
+ * read-only without migrations (session bootstrap and the cross-project store
+ * can lag a schema version). Degrading to NULL keeps those reads working
+ * instead of dropping the whole brief or global row set.
+ */
+function observationColumnOrNull(
+  db: Database.Database,
+  column: string,
+  qualifier?: string
+): string {
+  try {
+    const columns = db
+      .prepare<[], { name: string }>("PRAGMA table_info(observations)")
+      .all();
+    if (columns.some((entry) => entry.name === column)) {
+      return qualifier ? `${qualifier}.${column}` : column;
+    }
+    return `NULL AS ${column}`;
+  } catch {
+    return `NULL AS ${column}`;
+  }
+}
+
 /** Collapse observations with identical title and content, keeping the first. */
 function collapseDuplicateRows<T extends { title: string; content: string }>(
   rows: T[]
@@ -831,6 +942,10 @@ function parseJsonArray(raw?: string | null): string[] {
   } catch {
     return [];
   }
+}
+
+interface ObservationRowWithId extends Observation {
+  row_id: number;
 }
 
 interface HandoffRow {
@@ -1439,10 +1554,11 @@ function assembleSessionBrief(
       links: countLinks ?? 0,
     };
 
+    const briefSupersedes = observationColumnOrNull(db, "supersedes");
     const decisions = db
       .prepare<[string], Observation>(
         `SELECT id, project_id, category, title, content, topic_key, status,
-                superseded_by, created_at, updated_at
+                superseded_by, ${briefSupersedes}, created_at, updated_at
          FROM observations
          WHERE project_id = ? AND category = 'decision' AND status = 'active'
          ORDER BY topic_key ASC, updated_at DESC, created_at DESC, rowid DESC`
@@ -1484,7 +1600,7 @@ function assembleSessionBrief(
     recentActivity = db
       .prepare<string[], Observation>(
         `SELECT id, project_id, category, title, content, topic_key, status,
-                superseded_by, created_at, updated_at
+                superseded_by, ${briefSupersedes}, created_at, updated_at
          FROM observations
          WHERE project_id = ?${exclusion}
          ORDER BY updated_at DESC, created_at DESC, rowid DESC${activityLimit}`
@@ -1586,10 +1702,11 @@ function assembleSessionBrief(
   try {
     const globalDb = getReadOnlyDatabase(globalMemoryDbPath());
     try {
+      const globalSupersedes = observationColumnOrNull(globalDb, "supersedes");
       globalObservations = globalDb
         .prepare<[], Observation>(
           `SELECT id, project_id, category, title, content, topic_key, status,
-                  superseded_by, scope, agent, session_id, tags, files,
+                  superseded_by, ${globalSupersedes}, scope, agent, session_id, tags, files,
                   created_at, updated_at
            FROM observations
            WHERE scope = 'global' AND status = 'active'
@@ -1868,13 +1985,14 @@ export class MemoryService implements IMemoryService {
         conditions.push("o.category = ?");
         params.push(category);
       }
+      const supersedesColumn = observationColumnOrNull(db, "supersedes");
       let sql: string;
       if (query) {
         const sanitized = sanitizeFtsQuery(query);
         if (!sanitized) return [];
         sql = `SELECT o.id, o.project_id, o.category, o.title, o.content, o.topic_key,
-                      o.status, o.superseded_by, o.scope, o.agent, o.session_id,
-                      o.tags, o.files, o.created_at, o.updated_at
+                      o.status, o.superseded_by, ${supersedesColumn}, o.scope, o.agent,
+                      o.session_id, o.tags, o.files, o.created_at, o.updated_at
                FROM observations_fts
                JOIN observations o ON o.rowid = observations_fts.rowid
                WHERE observations_fts MATCH ? AND ${conditions.join(" AND ")}
@@ -1883,8 +2001,8 @@ export class MemoryService implements IMemoryService {
         params.unshift(sanitized);
       } else {
         sql = `SELECT o.id, o.project_id, o.category, o.title, o.content, o.topic_key,
-                      o.status, o.superseded_by, o.scope, o.agent, o.session_id,
-                      o.tags, o.files, o.created_at, o.updated_at
+                      o.status, o.superseded_by, ${supersedesColumn}, o.scope, o.agent,
+                      o.session_id, o.tags, o.files, o.created_at, o.updated_at
                FROM observations o
                WHERE ${conditions.join(" AND ")}
                ORDER BY o.updated_at DESC, o.created_at DESC, o.rowid DESC
@@ -1981,22 +2099,91 @@ export class MemoryService implements IMemoryService {
 
     const projectId =
       input.projectId ?? input.project_id ?? this._currentProject.id;
-    const topicKey =
+    const rawTopicKey =
       input.topicKey !== undefined
         ? input.topicKey
         : (input.topic_key ?? null);
-    const supersedesTopicKey =
-      input.supersedesTopicKey !== undefined
-        ? input.supersedesTopicKey
-        : (input.supersedes_topic_key ?? null);
+    let topicKey =
+      typeof rawTopicKey === "string" ? rawTopicKey.trim() || null : rawTopicKey ?? null;
+    const supersedesInput =
+      input.supersedes !== undefined
+        ? input.supersedes
+        : input.supersedes_key !== undefined
+          ? input.supersedes_key
+          : input.supersedesTopicKey !== undefined
+            ? input.supersedesTopicKey
+            : (input.supersedes_topic_key ?? null);
+    if (
+      supersedesInput !== undefined &&
+      supersedesInput !== null &&
+      typeof supersedesInput !== "string"
+    ) {
+      throw new Error("Supersedes requires a non-empty key");
+    }
+    const supersedesKey =
+      typeof supersedesInput === "string" ? supersedesInput.trim() : null;
+    if (supersedesInput !== undefined && supersedesInput !== null && !supersedesKey) {
+      throw new Error("Supersedes requires a non-empty key");
+    }
+    if (supersedesKey) {
+      if (topicKey && topicKey !== supersedesKey) {
+        throw new Error(
+          `The new entry key "${topicKey}" does not match the supersedes key "${supersedesKey}". Omit the new key to inherit it, or use the same key.`
+        );
+      }
+      // A replacement keeps the identity of the entry it replaces; otherwise the
+      // history would split into two unrelated chains.
+      topicKey = supersedesKey;
+    }
     const observationId = input.id?.trim() || crypto.randomUUID();
 
     return this._db.transaction(() => {
+      let supersedesId: string | null = null;
+      if (topicKey) {
+        const active = this._db
+          .prepare<[string, string, string, string], { id: string }>(
+            `SELECT id FROM observations
+             WHERE project_id = ? AND category = ? AND topic_key = ?
+               AND status = 'active' AND id != ?
+             ORDER BY updated_at DESC, created_at DESC, rowid DESC`
+          )
+          .all(projectId, category, topicKey, observationId);
+        if (supersedesKey) {
+          if (active.length === 0) {
+            const existing = this._db
+              .prepare<[string, string, string], { status: string }>(
+                `SELECT status FROM observations
+                 WHERE project_id = ? AND category = ? AND topic_key = ?
+                 ORDER BY updated_at DESC, created_at DESC, rowid DESC
+                 LIMIT 1`
+              )
+              .get(projectId, category, topicKey);
+            if (existing) {
+              throw new Error(
+                `Cannot supersede key "${topicKey}": the ${category} is already superseded. Use --history ${topicKey} to inspect the chain.`
+              );
+            }
+            throw new Error(
+              `Cannot supersede key "${topicKey}": no active ${category} with that key exists in this project.`
+            );
+          }
+          // Legacy data could hold more than one active entry per key. An
+          // explicit supersession retires all of them; the new row records the
+          // most recently updated one as its direct predecessor.
+          supersedesId = active[0].id;
+        } else if (active.length > 0) {
+          throw new Error(
+            `An active ${category} with key "${topicKey}" already exists. Pass --supersedes ${topicKey} to replace it, or --history ${topicKey} to inspect the chain.`
+          );
+        }
+      }
+
       this._db
         .prepare(
           `INSERT INTO observations
-             (id, project_id, category, title, content, topic_key, scope, agent, session_id, tags, files)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             (id, project_id, category, title, content, topic_key, supersedes,
+              scope, agent, session_id, tags, files)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           observationId,
@@ -2005,6 +2192,7 @@ export class MemoryService implements IMemoryService {
           input.title.trim(),
           input.content,
           topicKey,
+          supersedesId,
           requestedScope,
           input.agent ?? null,
           input.sessionId ?? input.session_id ?? null,
@@ -2012,25 +2200,21 @@ export class MemoryService implements IMemoryService {
           toJsonArray(input.files)
         );
 
-      // Explicit decision replacement is part of the same transaction: either
-      // the new decision and every supersession link commit together or not at
-      // all. Exclude the new row so it never supersedes itself.
-      if (
-        category === "decision" &&
-        supersedesTopicKey !== undefined &&
-        supersedesTopicKey !== null
-      ) {
+      // Explicit replacement is part of the same transaction: either the new
+      // entry and every supersession link commit together or not at all. The
+      // new row is excluded so it never supersedes itself.
+      if (supersedesId && topicKey) {
         this._db
           .prepare(
             `UPDATE observations
              SET status = 'superseded', superseded_by = ?, updated_at = CURRENT_TIMESTAMP
              WHERE project_id = ?
-               AND category = 'decision'
+               AND category = ?
                AND topic_key = ?
                AND status = 'active'
                AND id != ?`
           )
-          .run(observationId, projectId, supersedesTopicKey, observationId);
+          .run(observationId, projectId, category, topicKey, observationId);
       }
 
       const symbols = input.symbols ?? [];
@@ -2076,8 +2260,9 @@ export class MemoryService implements IMemoryService {
 
       const observation = this._db
         .prepare<[string], Observation>(
-          `SELECT id, project_id, category, title, content, topic_key, status, superseded_by,
-                  scope, agent, session_id, tags, files, created_at, updated_at
+          `SELECT id, project_id, category, title, content, topic_key, status,
+                  superseded_by, supersedes, scope, agent, session_id, tags, files,
+                  created_at, updated_at
            FROM observations
            WHERE id = ?`
         )
@@ -2283,7 +2468,7 @@ export class MemoryService implements IMemoryService {
     const row = this._db
       .prepare<[string], Observation>(
         `SELECT id, project_id, category, title, content, topic_key, status,
-                superseded_by, scope, agent, session_id, tags, files,
+                superseded_by, supersedes, scope, agent, session_id, tags, files,
                 created_at, updated_at
          FROM observations WHERE id = ?`
       )
@@ -2408,6 +2593,7 @@ export class MemoryService implements IMemoryService {
       topic_key: r.topic_key,
       status: r.status,
       superseded_by: r.superseded_by,
+      supersedes: r.supersedes ?? null,
       created_at: r.created_at,
       updated_at: r.updated_at,
       rank: r.rank,
@@ -2476,6 +2662,7 @@ export class MemoryService implements IMemoryService {
     }
     params.push(limit);
 
+    const supersedesColumn = observationColumnOrNull(this._db, "supersedes", "o");
     const sql = `
       SELECT
         o.id,
@@ -2486,6 +2673,7 @@ export class MemoryService implements IMemoryService {
         o.topic_key,
         o.status,
         o.superseded_by,
+        ${supersedesColumn},
         o.created_at,
         o.updated_at,
         bm25(${table}) AS rank
@@ -2616,8 +2804,10 @@ export class MemoryService implements IMemoryService {
     const limit = Math.min(Math.max(1, parsedLimit), 500);
     params.push(limit);
 
+    const supersedesColumn = observationColumnOrNull(this._db, "supersedes");
     const sql = `
-      SELECT id, project_id, category, title, content, topic_key, status, superseded_by, created_at, updated_at
+      SELECT id, project_id, category, title, content, topic_key, status,
+             superseded_by, ${supersedesColumn}, created_at, updated_at
       FROM observations
       ${whereClause}
       ORDER BY updated_at DESC, created_at DESC
@@ -2637,6 +2827,7 @@ export class MemoryService implements IMemoryService {
       topic_key: r.topic_key,
       status: r.status,
       superseded_by: r.superseded_by,
+      supersedes: r.supersedes ?? null,
       created_at: r.created_at,
       updated_at: r.updated_at,
       entities: entityMap.get(r.id) ?? [],
@@ -2655,6 +2846,294 @@ export class MemoryService implements IMemoryService {
     }
 
     return results;
+  }
+
+  /** Opens the cross-project store read-only; missing/corrupt means no rows. */
+  private openGlobalReadOnly(): Database.Database | null {
+    try {
+      return getReadOnlyDatabase(globalMemoryDbPath());
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Lists observations. Active entries are the default and are marked with
+   * `is_current`; superseded entries require `includeSuperseded`.
+   */
+  public listObservations(
+    options: ListObservationsOptions = {}
+  ): ObservationListItem[] {
+    const scope = resolveObservationScope(options.scope);
+    const limit = clampObservationLimit(options.limit, 20);
+    const includeSuperseded = options.includeSuperseded === true;
+    const category = options.category ?? null;
+    const key =
+      typeof options.key === "string" ? options.key.trim() || null : null;
+    const collected: Array<{
+      observation: Observation;
+      entities: Entity[];
+      scope: ObservationScope;
+    }> = [];
+
+    if (scope === "project" || scope === "all") {
+      const conditions = ["project_id = ?", "scope = 'project'"];
+      const params: Array<string | number> = [this._currentProject.id];
+      if (!includeSuperseded) conditions.push("status = 'active'");
+      if (category) {
+        conditions.push("category = ?");
+        params.push(category);
+      }
+      if (key) {
+        conditions.push("topic_key = ?");
+        params.push(key);
+      }
+      params.push(limit);
+      const projectSupersedes = observationColumnOrNull(this._db, "supersedes");
+      const rows = this._db
+        .prepare<Array<string | number>, Observation>(
+          `SELECT id, project_id, category, title, content, topic_key, status,
+                  superseded_by, ${projectSupersedes}, scope, agent, session_id, tags, files,
+                  created_at, updated_at
+           FROM observations
+           WHERE ${conditions.join(" AND ")}
+           ORDER BY updated_at DESC, created_at DESC, rowid DESC
+           LIMIT ?`
+        )
+        .all(...params);
+      const entityMap = this._fetchEntitiesForObservations(
+        rows.map((row) => row.id)
+      );
+      for (const row of rows) {
+        collected.push({
+          observation: row,
+          entities: entityMap.get(row.id) ?? [],
+          scope: "project",
+        });
+      }
+    }
+
+    if (scope === "global" || scope === "all") {
+      const globalDb = this.openGlobalReadOnly();
+      if (globalDb) {
+        try {
+          const conditions = ["scope = 'global'"];
+          const params: Array<string | number> = [];
+          if (!includeSuperseded) conditions.push("status = 'active'");
+          if (category) {
+            conditions.push("category = ?");
+            params.push(category);
+          }
+          if (key) {
+            conditions.push("topic_key = ?");
+            params.push(key);
+          }
+          params.push(limit);
+          const globalSupersedes = observationColumnOrNull(globalDb, "supersedes");
+          const rows = globalDb
+            .prepare<Array<string | number>, Observation>(
+              `SELECT id, project_id, category, title, content, topic_key, status,
+                      superseded_by, ${globalSupersedes}, scope, agent, session_id, tags, files,
+                      created_at, updated_at
+               FROM observations
+               WHERE ${conditions.join(" AND ")}
+               ORDER BY updated_at DESC, created_at DESC, rowid DESC
+               LIMIT ?`
+            )
+            .all(...params);
+          for (const row of rows) {
+            collected.push({ observation: row, entities: [], scope: "global" });
+          }
+        } finally {
+          globalDb.close();
+        }
+      }
+    }
+
+    const seen = new Set<string>();
+    return collected
+      .filter(({ observation }) => {
+        if (seen.has(observation.id)) return false;
+        seen.add(observation.id);
+        return true;
+      })
+      .sort((left, right) =>
+        compareObservationNewestFirst(left.observation, right.observation)
+      )
+      .slice(0, limit)
+      .map(({ observation, entities, scope: entryScope }) => ({
+        ...observation,
+        scope: observation.scope ?? entryScope,
+        entities,
+        is_current: observation.status === "active",
+      }));
+  }
+
+  /**
+   * Returns the complete chain for one topic key, oldest first. Predecessor
+   * links are followed in both directions so rows written before the
+   * `supersedes` column existed still appear in the chain.
+   */
+  public getObservationHistory(
+    key: string,
+    options: ObservationHistoryOptions = {}
+  ): ObservationHistory {
+    const trimmed = typeof key === "string" ? key.trim() : "";
+    if (!trimmed) {
+      throw new Error("Observation history requires a non-empty key");
+    }
+    const scope = resolveObservationScope(options.scope);
+    const category = options.category ?? null;
+    const collected: Array<{
+      observation: ObservationRowWithId;
+      entities: Entity[];
+      scope: ObservationScope;
+    }> = [];
+
+    if (scope === "project" || scope === "all") {
+      const rows = this.collectObservationChain(
+        this._db,
+        "project",
+        this._currentProject.id,
+        trimmed,
+        category
+      );
+      const entityMap = this._fetchEntitiesForObservations(
+        rows.map((row) => row.id)
+      );
+      for (const row of rows) {
+        collected.push({
+          observation: row,
+          entities: entityMap.get(row.id) ?? [],
+          scope: "project",
+        });
+      }
+    }
+
+    if (scope === "global" || scope === "all") {
+      const globalDb = this.openGlobalReadOnly();
+      if (globalDb) {
+        try {
+          const rows = this.collectObservationChain(
+            globalDb,
+            "global",
+            null,
+            trimmed,
+            category
+          );
+          for (const row of rows) {
+            collected.push({ observation: row, entities: [], scope: "global" });
+          }
+        } finally {
+          globalDb.close();
+        }
+      }
+    }
+
+    const seen = new Set<string>();
+    const sorted = collected
+      .filter(({ observation }) => {
+        if (seen.has(observation.id)) return false;
+        seen.add(observation.id);
+        return true;
+      })
+      .sort((left, right) => {
+        const byCreated =
+          timestampMillis(left.observation.created_at) -
+          timestampMillis(right.observation.created_at);
+        if (byCreated !== 0) return byCreated;
+        if (left.observation.row_id !== right.observation.row_id) {
+          return left.observation.row_id - right.observation.row_id;
+        }
+        return left.observation.id < right.observation.id ? -1 : 1;
+      });
+    // Rows written before the `supersedes` column existed only have the forward
+    // link. Derive the backward link from it so history is complete either way.
+    const predecessorBySuccessor = new Map<string, string>();
+    for (const { observation } of sorted) {
+      if (observation.superseded_by) {
+        predecessorBySuccessor.set(observation.superseded_by, observation.id);
+      }
+    }
+    const entries: ObservationHistoryEntry[] = sorted.map(
+      ({ observation, entities, scope: entryScope }) => {
+        const { row_id: _rowId, ...rest } = observation;
+        return {
+          ...rest,
+          supersedes:
+            rest.supersedes ?? predecessorBySuccessor.get(rest.id) ?? null,
+          scope: rest.scope ?? entryScope,
+          entities,
+          is_current: rest.status === "active",
+        };
+      }
+    );
+    return { key: trimmed, category: category ?? null, entries };
+  }
+
+  /** Follows the key's seed rows plus every link that belongs to the chain. */
+  private collectObservationChain(
+    db: Database.Database,
+    scope: ObservationScope,
+    projectId: string | null,
+    key: string,
+    category: string | null
+  ): ObservationRowWithId[] {
+    const scopeClause =
+      scope === "project"
+        ? "project_id = ? AND scope = 'project'"
+        : "scope = 'global'";
+    const baseParams: string[] =
+      scope === "project" ? [projectId ?? ""] : [];
+    const supersedesColumn = observationColumnOrNull(db, "supersedes");
+    const columns = `id, project_id, category, title, content, topic_key, status,
+                     superseded_by, ${supersedesColumn}, scope, agent, session_id, tags,
+                     files, created_at, updated_at, rowid AS row_id`;
+    const byId = new Map<string, ObservationRowWithId>();
+    const queue: string[] = [];
+    const remember = (row: ObservationRowWithId | undefined): void => {
+      if (!row || byId.has(row.id)) return;
+      byId.set(row.id, row);
+      queue.push(row.id);
+    };
+
+    const seedParams = [...baseParams, key];
+    let seedFilter = `${scopeClause} AND topic_key = ?`;
+    if (category) {
+      seedFilter += " AND category = ?";
+      seedParams.push(category);
+    }
+    const seed = db
+      .prepare<string[], ObservationRowWithId>(
+        `SELECT ${columns} FROM observations
+         WHERE ${seedFilter}
+         ORDER BY created_at ASC, rowid ASC`
+      )
+      .all(...seedParams);
+    for (const row of seed) remember(row);
+
+    const selectById = db.prepare<string[], ObservationRowWithId>(
+      `SELECT ${columns} FROM observations WHERE ${scopeClause} AND id = ?`
+    );
+    const selectPredecessors = db.prepare<string[], ObservationRowWithId>(
+      `SELECT ${columns} FROM observations
+       WHERE ${scopeClause} AND superseded_by = ?
+       ORDER BY created_at ASC, rowid ASC`
+    );
+
+    while (queue.length > 0 && byId.size < 200) {
+      const id = queue.shift()!;
+      const row = byId.get(id);
+      if (!row) continue;
+      for (const linked of [row.superseded_by, row.supersedes]) {
+        if (!linked || byId.has(linked)) continue;
+        remember(selectById.get(...baseParams, linked));
+      }
+      for (const predecessor of selectPredecessors.all(...baseParams, id)) {
+        remember(predecessor);
+      }
+    }
+    return [...byId.values()];
   }
 
   /**
@@ -2687,9 +3166,11 @@ export class MemoryService implements IMemoryService {
       throw new Error("symbol is required for linkSymbol");
     }
 
+    const supersedesColumn = observationColumnOrNull(this._db, "supersedes");
     const observation = this._db
       .prepare<[string], Observation>(
-        `SELECT id, project_id, category, title, content, topic_key, status, superseded_by, created_at, updated_at
+        `SELECT id, project_id, category, title, content, topic_key, status,
+                superseded_by, ${supersedesColumn}, created_at, updated_at
          FROM observations
          WHERE id = ?`
       )
@@ -2818,9 +3299,11 @@ export class MemoryService implements IMemoryService {
     }));
 
     // Fetch linked observations
+    const supersedesColumn = observationColumnOrNull(this._db, "supersedes", "o");
     const observations = this._db
       .prepare<[string], Observation>(
-        `SELECT o.id, o.project_id, o.category, o.title, o.content, o.topic_key, o.status, o.superseded_by, o.created_at, o.updated_at
+        `SELECT o.id, o.project_id, o.category, o.title, o.content, o.topic_key,
+                o.status, o.superseded_by, ${supersedesColumn}, o.created_at, o.updated_at
          FROM observations o
          JOIN observation_entities oe ON oe.observation_id = o.id
          WHERE oe.entity_id = ?
@@ -2925,10 +3408,11 @@ export class MemoryService implements IMemoryService {
         : options?.project_id !== undefined
           ? options.project_id
           : this._currentProject.id;
+    const supersedesColumn = observationColumnOrNull(this._db, "supersedes");
     const rows = this._db
       .prepare<[string], Observation>(
         `SELECT id, project_id, category, title, content, topic_key, status,
-                superseded_by, agent, created_at, updated_at
+                superseded_by, ${supersedesColumn}, agent, created_at, updated_at
          FROM observations
          WHERE project_id = ? AND status = 'active'
          ORDER BY created_at ASC, rowid ASC`
@@ -3113,8 +3597,9 @@ export class MemoryService implements IMemoryService {
     if (options?.allProjects === true) {
       observations = this._db
         .prepare<[], Observation>(
-          `SELECT id, project_id, category, title, content, topic_key, status, superseded_by,
-                  scope, agent, session_id, tags, files, created_at, updated_at
+          `SELECT id, project_id, category, title, content, topic_key, status,
+                  superseded_by, supersedes, scope, agent, session_id, tags, files,
+                  created_at, updated_at
            FROM observations
            ORDER BY created_at ASC`
         )
@@ -3131,8 +3616,9 @@ export class MemoryService implements IMemoryService {
     } else {
       observations = this._db
         .prepare<[string], Observation>(
-          `SELECT id, project_id, category, title, content, topic_key, status, superseded_by,
-                  scope, agent, session_id, tags, files, created_at, updated_at
+          `SELECT id, project_id, category, title, content, topic_key, status,
+                  superseded_by, supersedes, scope, agent, session_id, tags, files,
+                  created_at, updated_at
            FROM observations
            WHERE project_id = ?
            ORDER BY created_at ASC`
@@ -3292,9 +3778,10 @@ export class MemoryService implements IMemoryService {
       );
       const insertObsStmt = this._db.prepare(
         `INSERT INTO observations
-           (id, project_id, category, title, content, topic_key, status, superseded_by,
-            scope, agent, session_id, tags, files, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           (id, project_id, category, title, content, topic_key, status,
+            superseded_by, supersedes, scope, agent, session_id, tags, files,
+            created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       const findEntityStmt = this._db.prepare<[string, string], Entity>(
         `SELECT id, project_id, entity_type, identifier, file_path
@@ -3408,6 +3895,7 @@ export class MemoryService implements IMemoryService {
         const status = record.status === "superseded" ? "superseded" : "active";
         const supersededBy =
           record.superseded_by ?? record.supersededBy ?? null;
+        const supersedes = record.supersedes ?? record.supersedes_id ?? null;
 
         insertObsStmt.run(
           record.id,
@@ -3418,6 +3906,7 @@ export class MemoryService implements IMemoryService {
           topicKey,
           status,
           supersededBy,
+          supersedes,
           record.scope === "global" ? "global" : "project",
           record.agent ?? null,
           record.session_id ?? record.sessionId ?? null,

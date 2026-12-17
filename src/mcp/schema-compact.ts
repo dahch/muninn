@@ -16,12 +16,13 @@ export const MAX_SCHEMA_DESCRIPTION = 35;
 
 /**
  * snake_case aliases stay callable through `normalizeArgs`, but most do not need
- * to be advertised: the model reads the camelCase name. These four are part of
- * the documented compatibility surface and stay visible.
+ * to be advertised: the model reads the camelCase name. These aliases are part
+ * of the documented compatibility surface and stay visible.
  */
 const ADVERTISED_ALIASES = new Set([
   "project_id",
   "project_root",
+  "supersedes_key",
   "supersedes_topic_key",
   "include_superseded",
 ]);
@@ -65,6 +66,7 @@ const ADVERTISED_FIELDS: Record<string, string[]> = {
     "topicKey",
     "projectId",
     "symbols",
+    "supersedes",
     "supersedesTopicKey",
   ],
   muninn_handoff: [

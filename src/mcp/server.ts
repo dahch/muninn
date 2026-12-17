@@ -127,18 +127,32 @@ export const MuninnSaveSchema = z.object({
     .max(256, "Topic key cannot exceed 256 characters")
     .nullish()
     .describe("Optional clustering key to group related observations (e.g. auth, db)"),
+  supersedes: z
+    .string()
+    .trim()
+    .max(256, "Supersedes key cannot exceed 256 characters")
+    .nullish()
+    .describe(
+      "Optional active key this new entry replaces; the old entry stays in history as superseded"
+    ),
+  supersedes_key: z
+    .string()
+    .trim()
+    .max(256, "Supersedes key cannot exceed 256 characters")
+    .nullish()
+    .describe("Optional active key this new entry replaces (snake_case)"),
   supersedesTopicKey: z
     .string()
     .trim()
     .max(256, "Supersedes topic key cannot exceed 256 characters")
     .nullish()
-    .describe("Optional topic key whose active decisions this new decision replaces"),
+    .describe("Backwards-compatible alias of supersedes"),
   supersedes_topic_key: z
     .string()
     .trim()
     .max(256, "Supersedes topic key cannot exceed 256 characters")
     .nullish()
-    .describe("Optional topic key whose active decisions this new decision replaces (snake_case)"),
+    .describe("Backwards-compatible alias of supersedes (snake_case)"),
   symbols: z
     .array(z.union([z.string().trim().min(1), SymbolSchema]))
     .max(500, "Symbols array cannot exceed 500 items")
@@ -665,7 +679,7 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
   muninn_save: {
     name: "muninn_save",
     description:
-      "Save a decision, convention, discovery, bugfix or architecture note.",
+      "Save a decision, convention, discovery, bugfix or architecture note; supersede an active key without deleting its history.",
     schema: MuninnSaveSchema,
     handler: (service, input) => service.saveObservation(input),
   },
@@ -1106,6 +1120,12 @@ export function normalizeArgs(
     normalized.projectRoot === undefined
   ) {
     normalized.projectRoot = normalized.project_root;
+  }
+  if (
+    normalized.supersedes_key !== undefined &&
+    normalized.supersedes === undefined
+  ) {
+    normalized.supersedes = normalized.supersedes_key;
   }
   if (
     normalized.supersedes_topic_key !== undefined &&

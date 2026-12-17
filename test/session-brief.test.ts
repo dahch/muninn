@@ -53,12 +53,17 @@ describe("Read-only session bootstrap (Iteration 2)", () => {
       topicKey: "storage",
       symbols: ["src/db/client.ts"],
     });
-    service.saveObservation({
+    const fts = service.saveObservation({
       category: "decision",
       title: "Use FTS5",
       content: "FTS5 provides lexical search.",
-      topicKey: "storage",
+      topicKey: "storage-fts5",
     });
+    // Legacy databases could hold several active decisions under one key before
+    // the append-only invariant. Simulate that state for the grouping test.
+    service.db
+      .prepare("UPDATE observations SET topic_key = 'storage' WHERE id = ?")
+      .run(fts.id);
     service.saveObservation({
       category: "decision",
       title: "Old unkeyed decision",
@@ -67,8 +72,7 @@ describe("Read-only session bootstrap (Iteration 2)", () => {
     service.saveObservation({
       category: "decision",
       title: "New unkeyed decision",
-      content: "This decision replaces the old one.",
-      supersedesTopicKey: "never-used",
+      content: "This decision does not replace anything.",
     });
     service.saveObservation({
       category: "discovery",
