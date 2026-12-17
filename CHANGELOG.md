@@ -47,6 +47,15 @@
   contract errors, including a genuine TS2307 with a healthy `node_modules`, remain errors. Results
   add a `summary` by code and cap returned diagnostics at 25 with a `truncated` flag; the CLI prints
   the summary and a `+N more` line instead of tens of kilobytes.
+- **Agent rules now explain the whole Muninn workflow and refresh themselves.** The rules block
+  installed by `muninn setup` and the MCP `initialize` instructions derive from one shared source
+  (`src/agent-rules.ts`) instead of drifting lists. They cover all thirteen tools with when to use
+  them, stable lowercase dot-namespaced `topicKey` conventions, project/global `scope`, provenance,
+  explicit `supersedes`, append-only history with `includeSuperseded`, handoff, graph freshness,
+  contract verification with `environment: true`, and the prohibition on editing SQLite/JSONL by hand.
+  A managed block or dedicated file that no longer matches the current rules is reported as
+  `outdated`; `--status` and `doctor` report it without writing, normal setup refreshes it in place,
+  `--dry-run` touches nothing, and a second run is byte-for-byte `present`.
 
 ### Changed
 

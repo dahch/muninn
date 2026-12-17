@@ -1286,13 +1286,23 @@ entry (a Muninn entry whose command is `huginn`) is skipped without `--force` an
 
 Rules are managed per resolved project-contained path, not per agent: selected agents that share a
 rules file (most notably the `AGENTS.md` destinations) are grouped before inspection or writing, so one
-file receives at most one block and one report. The managed block is delimited by
-`<!-- muninn:rules:start -->` and `<!-- muninn:rules:end -->`; it recommends `muninn_bootstrap` at
-session start, `muninn_search` / `muninn_inspect_symbol` before a design change, and
-`muninn_verify_contract` before completion, and never mentions Huginn. A missing file is created only
-on a real write. Existing content is preserved; the block is appended with a stable separator or only
-the managed range is replaced. A matching block is `present`, while a differing managed block is
-rewritten.
+file receives at most one block and one report. The text lives in one dependency-free module,
+`src/agent-rules.ts`, and every surface derives from `MUNINN_RULES_BULLETS`: the marked block, the
+dedicated-file content, and the MCP `initialize` instructions. The bullets cover all thirteen
+registered tools and the memory conventions (bootstrap/workspace selection, tool map, `topicKey` and
+`scope`, provenance, explicit `supersedes`, history with `includeSuperseded`, handoff, graph
+freshness/indexing, contract verification with `environment: true`, and the no-manual-SQLite/JSONL
+boundary). No surface keeps a second tool list.
+
+The managed block is delimited by `<!-- muninn:rules:start -->` and `<!-- muninn:rules:end -->` and
+never mentions Huginn. A missing file is created only on a real write. Existing content is preserved;
+the block is appended with a stable separator or only the managed range is replaced. A block whose
+bytes equal `MUNINN_RULES_BLOCK` is `present`; a managed block that exists but differs is `outdated`.
+Dedicated files are `present` when their trimmed content equals `MUNINN_DEDICATED_RULES`, `outdated`
+when they exist with the ownership heading but drift, and otherwise `malformed` (refused without a
+safe ownership signal). Normal setup refreshes both `outdated` forms in place and reports `written`;
+a second run reports `present` with `changed: false`. `--status` reports `outdated` without writing,
+and `--dry-run` reports the planned `written` outcome without touching the file.
 
 A complete `<!-- huginn:muninn-rules:start -->` block is diagnosed as `stale`. Without `--force` it is
 left byte-identical and reported as `stale`; with `--force` it is replaced by the managed block while
@@ -1301,8 +1311,8 @@ including an unterminated legacy block, are fatal because the safe replacement b
 Like MCP configuration, a rules path is screened with `checkDocPath` for inspection and
 `assertDocPath` immediately before writing, a final symlink or non-regular file is refused, and writes
 reuse `safeWriteAtomic` with existing-mode preservation or `0o600` for new files. Status is read-only
-and reports `absent` / `present` / `stale` / `malformed`; normal and dry-run report `written` /
-`present` / `stale` / `failed`.
+and reports `absent` / `present` / `outdated` / `stale` / `malformed`; normal and dry-run report
+`written` / `present` / `stale` / `failed`.
 
 ### Codex TOML target
 
@@ -1396,8 +1406,10 @@ malformed file during `--dry-run` or `--status`), an invalid `--home` or `--proj
 or unknown `--agent`, `--no-portable` without `--agent`, an incompatible `--list` combination, or an
 unknown top-level command. Normal setup and dry-run stop at the first fatal file error and retain earlier
 successful writes; status continues through all applicable destinations and reports every error. Rules
-results use `written`/`present`/`stale`/`failed`, report the shared rules path and its selected agents,
-and never change the MCP outcome or exit code unless the rules operation itself fails.
+states include `outdated` in addition to `absent`/`present`/`stale`/`malformed`; outcomes remain
+`written`/`present`/`stale`/`failed`, and a report names the shared rules path and its selected agents.
+The rules operation never changes the MCP outcome or exit code unless it fails itself; `outdated` is a
+warning in `doctor` and status, not a fatal status error.
 
 ## 8. Portable Identity, Handoff Memory and the Code Graph (0.3)
 
@@ -1497,8 +1509,12 @@ section is the contract a contributor implements and tests.
 `muninn_explore` returns Markdown directly (like `muninn_bootstrap`); `muninn_graph` and
 `muninn_code_search` return JSON. `muninn_project` is handled by the server itself because
 `action: "use"` switches the active project and reopens the service, and `action: "index"` refreshes
-the graph. The `initialize` response carries `buildServerInstructions()`, which names the project and
-the four rules before the first prompt.
+the graph. The `initialize` response carries `buildServerInstructions()`, which derives from the same
+`MUNINN_RULES_BULLETS` as the setup rules. It keeps only the surface-specific context: the project
+name/root and the "working directory is not the project → `muninn_project` action `use`" line for the
+normal variant, the DSH session/workspace header for the session-aware variant (chosen when session
+autodetection is enabled), and a project-independent fallback that still carries every shared rule.
+No tool list is duplicated in the server module.
 
 ### 8.6 Diagnostics
 

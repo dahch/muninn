@@ -434,24 +434,37 @@ Selected agents receive the same guidance in the form their catalog entry declar
 `<!-- muninn:rules:start -->` and `<!-- muninn:rules:end -->`; destinations with a native rules slot
 get a dedicated file Muninn owns end to end — `.claude/rules/muninn.md` for Claude Code (v2.1.211+,
 with `CLAUDE.md` as the documented fallback for older versions) and
-`.windsurf/rules/muninn.md` for Devin. The rules recommend `muninn_bootstrap` at session start (it carries the active
-decisions and the last handoff), `muninn_search` / `muninn_explore` / `muninn_graph` before designing a
-change, `muninn_save` for anything settled, `muninn_handoff` before finishing, `muninn_project` with
-action `index` when the graph is stale, and `muninn_verify_contract` before completing code.
+`.windsurf/rules/muninn.md` for Devin. The rules are built from one shared source
+(`src/agent-rules.ts`) and cover all thirteen MCP tools and the memory conventions: bootstrap once per
+session (including DSH workspace selection, `muninn_project` action `use`, and fail-open notes); the tool
+map (`muninn_search`, `muninn_context`, `muninn_code_search`, `muninn_explore`, `muninn_graph`,
+`muninn_inspect_symbol`) before re-reading code; `muninn_save` with valid categories, stable lowercase
+dot-namespaced `topicKey` values such as `style.modules`, project-scoped by default with `global` only
+for cross-project preferences, optional `symbols`/`files` and `agent`/`sessionId`, and
+`muninn_link_symbol` for one concrete symbol; explicit supersession with `supersedes: "<key>"` (the old
+entry stays in history with `superseded_by` and is never deleted); history via
+`includeSuperseded: true`, `muninn memory history <key>`, `muninn timeline` or the TUI;
+`muninn_handoff` before finishing; `muninn_project` action `index` and `muninn_stats` for graph
+freshness; `muninn_verify_contract` with the `environment: true` distinction (install dependencies or
+pass a tsconfig, never `@ts-ignore`); and the rule that the SQLite database and memory JSONL are never
+edited by hand.
 Setup appends the block to an existing rules file, creates the file only when a write is needed, and
-replaces only its own marked block on later runs. Agents that share a rules file (for example the
-various `AGENTS.md` destinations) receive one deduplicated block. Without `--agent`, rules are neither
-read nor written; `--no-rules` suppresses them for an explicit selection.
+replaces only its own marked block on later runs. A managed block or dedicated file whose text differs
+from the current shared rules is `outdated`: `--status` reports it without writing, normal setup
+refreshes it in place, and `--dry-run` reports the planned write without touching the file. Current
+rules are byte-for-byte idempotent. Agents that share a rules file (for example the various `AGENTS.md`
+destinations) receive one deduplicated block. Without `--agent`, rules are neither read nor written;
+`--no-rules` suppresses them for an explicit selection.
 
 A prior `<!-- huginn:muninn-rules:start -->` block is reported as `stale` and left byte-identical
 without `--force`; with `--force` it is replaced while surrounding prose is preserved. Unmatched,
 duplicate, unterminated, crossed, or nested managed/legacy markers are fatal and leave the file
 untouched. Rules paths use the same containment and symlink checks as MCP configuration, and writes
-preserve existing permissions or use `0o600` for new files. Status reports `absent`, `present`, `stale`,
-or `malformed` per rules file and identifies the selected agents that share it; normal setup and dry-run
-report `written`, `present`, `stale`, or `failed`. A selected agent binary missing from `PATH` produces
-a nonfatal `not installed` warning and does not change the exit code. Targets with no meaningful local
-executable (`cursor`, `devin`) are not probed and never warn.
+preserve existing permissions or use `0o600` for new files. Status reports `absent`, `present`,
+`outdated`, `stale`, or `malformed` per rules file and identifies the selected agents that share it;
+normal setup and dry-run report `written`, `present`, `stale`, or `failed`. A selected agent binary
+missing from `PATH` produces a nonfatal `not installed` warning and does not change the exit code.
+Targets with no meaningful local executable (`cursor`, `devin`) are not probed and never warn.
 
 ## Portable memory, handoffs and the code graph
 
@@ -491,7 +504,8 @@ and the agent selects one with `muninn_project { action: "use" }`. Create the DS
 project root to make the binding fully automatic.
 
 **Activation.** The MCP `initialize` response carries project-aware instructions, and
-`muninn setup` installs rules that ask for `muninn_bootstrap`, `muninn_save` and `muninn_handoff`.
+`muninn setup` installs the same shared rules block (all thirteen tools, memory conventions,
+supersession/history and the handoff workflow); both derive from `src/agent-rules.ts`.
 Agents that support hooks can run `muninn hook session-start` (prints the brief),
 `muninn hook session-end` (writes the handoff from git state) and `muninn hook after-edit` (refreshes
 the code graph); the contract is a command, so no per-agent format is assumed. `muninn hooks install

@@ -246,13 +246,15 @@ Setup shall include `--project <absolute path>` only for configuration files con
 
 ### Agent rules
 
-**REQ-21 — Install usage rules for selected agents.** When one or more agents are selected, setup shall install Muninn rules by default unless `--no-rules` is supplied. Shared files receive a block delimited by `<!-- muninn:rules:start -->` and `<!-- muninn:rules:end -->`; destinations whose catalog entry declares a dedicated rules slot receive a file Muninn owns (`.claude/rules/muninn.md` for Claude Code, `.windsurf/rules/muninn.md` for Devin). The rules shall recommend calling `muninn_bootstrap` once at session start, using `muninn_search`, `muninn_explore` and `muninn_graph` before designing a change, recording settled knowledge with `muninn_save`, calling `muninn_handoff` before finishing, indexing through `muninn_project` when the graph is stale, and using `muninn_verify_contract` before completing code. They shall not mention Huginn.
+**REQ-21 — Install usage rules for selected agents.** When one or more agents are selected, setup shall install Muninn rules by default unless `--no-rules` is supplied. Shared files receive a block delimited by `<!-- muninn:rules:start -->` and `<!-- muninn:rules:end -->`; destinations whose catalog entry declares a dedicated rules slot receive a file Muninn owns (`.claude/rules/muninn.md` for Claude Code, `.windsurf/rules/muninn.md` for Devin). The rules block and the MCP `initialize` instructions shall derive from one shared source and cover every registered tool: bootstrap once per session with DSH workspace selection and fail-open notes; the memory/graph tool map (`muninn_search`, `muninn_context`, `muninn_code_search`, `muninn_explore`, `muninn_graph`, `muninn_inspect_symbol`) before re-reading code; `muninn_save` with valid categories, stable lowercase dot-namespaced `topicKey`, project/global `scope`, provenance and symbol/file links, searching before saving; explicit `supersedes` and append-only history; history inspection with `includeSuperseded`, the CLI and the TUI; `muninn_handoff` before finishing; `muninn_project` indexing and `muninn_stats`; `muninn_verify_contract` with the `environment: true` distinction; and the prohibition on editing the SQLite database or memory JSONL by hand. They shall not mention Huginn.
 
 **AC-21**
 - Installing the same rules twice is idempotent; the second run reports `changed: false`.
 - If a rules file exists, the block is appended or the existing Muninn block is replaced without reordering or modifying the rest of the content.
 - A rules file is created only when it does not exist and a write is required.
 - Multiple selected agents that share a rules file do not cause duplicate Muninn blocks.
+- Every registered MCP tool name appears in the shared rules text.
+- Normal, session-aware and fallback MCP instructions contain the same shared bullets, including explore, graph, code search, contract verification, `supersedes` and `includeSuperseded`, and add only surface-specific context.
 - Without `--agent`, the portable setup does not read or write a rules file.
 - `--no-rules` suppresses rule installation.
 
@@ -272,7 +274,9 @@ Setup shall include `--project <absolute path>` only for configuration files con
 
 **AC-23**
 - MCP diagnostic states include `absent`, `registered`, `legacy`, `conflict`, and `malformed`.
-- Rules diagnostic states include `absent`, `present`, `stale`, and `malformed`.
+- Rules diagnostic states include `absent`, `present`, `outdated`, `stale`, and `malformed`.
+- A managed block or dedicated rules file that exists but differs from the current shared text is `outdated`.
+- `--status` reports `outdated` without modifying the file; normal setup refreshes it in place with a `written` outcome; `--dry-run` reports the planned write and also leaves the file untouched.
 - Status output includes the relevant file path and per-destination MCP and rules results.
 - `--dry-run` and `--status` do not change file content or modification times and do not create files, directories, or temporary files.
 - The portable appears as a report row when applicable.
