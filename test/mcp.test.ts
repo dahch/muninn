@@ -1890,6 +1890,8 @@ describe("MCP lifecycle arguments (REQ-6 / AC-6)", () => {
   it("advertises the new optional arguments and snake_case aliases", async () => {
     const response = await client.listTools();
     const save = response.tools.find((t) => t.name === "muninn_save")!;
+    expect(save.inputSchema.properties).toHaveProperty("supersedes");
+    expect(save.inputSchema.properties).toHaveProperty("supersedes_key");
     expect(save.inputSchema.properties).toHaveProperty("supersedesTopicKey");
     expect(save.inputSchema.properties).toHaveProperty("supersedes_topic_key");
 
@@ -1900,6 +1902,85 @@ describe("MCP lifecycle arguments (REQ-6 / AC-6)", () => {
     const context = response.tools.find((t) => t.name === "muninn_context")!;
     expect(context.inputSchema.properties).toHaveProperty("includeSuperseded");
     expect(context.inputSchema.properties).toHaveProperty("include_superseded");
+  });
+
+  it("accepts camelCase supersedes in muninn_save and records the predecessor", async () => {
+    const oldDecision = service.saveObservation({
+      category: "decision",
+      title: "Supersedes old decision",
+      content: "Old",
+      topicKey: "supersedes-key",
+    });
+
+    const saved = await callTool("muninn_save", {
+      category: "decision",
+      title: "Supersedes replacement decision",
+      content: "Replacement",
+      supersedes: "supersedes-key",
+    });
+
+    expect(saved.status).toBe("active");
+    expect(saved.topic_key).toBe("supersedes-key");
+    expect(saved.supersedes).toBe(oldDecision.id);
+    expect(
+      db
+        .prepare<[string], { status: string; superseded_by: string | null }>(
+          "SELECT status, superseded_by FROM observations WHERE id = ?"
+        )
+        .get(oldDecision.id)
+    ).toEqual({ status: "superseded", superseded_by: saved.id });
+  });
+
+  it("rejects a duplicate active key through muninn_save with an actionable error", async () => {
+    service.saveObservation({
+      category: "convention",
+      title: "MCP duplicate convention",
+      content: "Existing",
+      topicKey: "mcp-duplicate-key",
+    });
+
+    const result = (await client.callTool({
+      name: "muninn_save",
+      arguments: {
+        category: "convention",
+        title: "MCP duplicate attempt",
+        content: "Should fail",
+        topicKey: "mcp-duplicate-key",
+      },
+    })) as { content: Array<{ type: string; text: string }>; isError?: boolean };
+
+    expect(result.isError).toBe(true);
+    const message = result.content.map((part) => part.text).join("\n");
+    expect(message).toContain("--supersedes mcp-duplicate-key");
+    expect(message).toContain("--history mcp-duplicate-key");
+    expect(
+      service.listObservations({ key: "mcp-duplicate-key" })
+    ).toHaveLength(1);
+  });
+
+  it("accepts snake_case supersedes_key in muninn_save", async () => {
+    const oldDecision = service.saveObservation({
+      category: "decision",
+      title: "Snake supersedes old decision",
+      content: "Old",
+      topicKey: "snake-supersedes-key",
+    });
+
+    const saved = await callTool("muninn_save", {
+      category: "decision",
+      title: "Snake supersedes replacement",
+      content: "Replacement",
+      supersedes_key: "snake-supersedes-key",
+    });
+
+    expect(saved.supersedes).toBe(oldDecision.id);
+    expect(
+      db
+        .prepare<[string], { status: string; superseded_by: string | null }>(
+          "SELECT status, superseded_by FROM observations WHERE id = ?"
+        )
+        .get(oldDecision.id)
+    ).toEqual({ status: "superseded", superseded_by: saved.id });
   });
 
   it("accepts camelCase supersedesTopicKey in muninn_save", async () => {
