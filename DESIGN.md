@@ -1536,3 +1536,50 @@ supersession events come from `updated_at` plus `superseded_by`, for both record
 carries timestamp, type, scope, summary and origin id, and the query filters by type/scope, orders
 ascending or descending, and is bounded. No timeline table exists, so the feature works on every
 database version that has the underlying records.
+
+## 9. Terminal UI (TUI)
+
+`muninn tui` is a dependency-free, keyboard-driven inspector over the same `MemoryService` the CLI
+and MCP server use. It is split so the interesting logic is testable without a terminal:
+
+1. **`src/tui/model.ts` — pure state and view models.** `TuiState` holds the active screen, project
+   identity (name, root, real Git branch when available), fixed clock, loaded memory/history/timeline
+   data, filters, selections, search, overlay and notice. Selectors (`visibleMemory`,
+   `visibleTimeline`, `historyKeys`, `formatAge`, `formValidation`) are deterministic and perform no
+   IO. Memory filtering (category, scope, incremental query over title/key/content) and timeline
+   filtering/order happen in the model; the runner loads a bounded superset from the service
+   (`listObservations({ scope: "all", limit: 500 })`, `getTimeline({ scope: "all", limit: 500 })`)
+   and does not issue per-keystroke SQL. History is loaded on demand for one key.
+2. **`src/tui/reducer.ts` — pure transitions.** `reduce(state, key)` returns
+   `{ state, effects }`: a fresh state and a serializable list of `refresh`, `loadHistory`, `save`
+   or `quit` effects. The input state is never mutated. Forms emit a `save` effect with the exact
+   `SaveObservationInput`; the runner applies the service result through pure `applySaveSuccess` /
+   `applySaveError` helpers. Duplicate-key and invalid-supersession errors become the status band,
+   not an exception. `parseScriptKeys` translates the `--script` grammar into the same key strings
+   stdin produces (`enter`, `tab`, `esc`, arrows, editing keys, single characters and `type:` payloads).
+3. **`src/tui/render.ts` — pure frames.** `render(state, width, height, theme)` returns exactly
+   `height` lines, each exactly `width` display columns. A small ANSI-aware cell/fit/wrap layer
+   (`src/tui/text.ts`) measures CJK/emoji width conservatively, strips terminal controls with the
+   shared `sanitizeTerminalText`, and truncates with `…` only when content does not fit. Columns are
+   dropped progressively below 110/90/70/60/40 columns; the memory marker (`● current`), selection
+   marker (`>`) and textual `(current)`/`(superseded)` labels remain visible without color. The
+   screens are Memory, History, Timeline and Help, with detail, form and history-prompt overlays
+   rendered as full-content panels under the same header/tabs/footer chrome.
+4. **`src/tui/theme.ts` — color degradation.** `COLORTERM=truecolor|24bit` selects truecolor;
+   otherwise `TERM=*256color` selects 256; otherwise a TTY selects basic ANSI. `NO_COLOR` (any
+   value), `TERM=dumb`, `FORCE_COLOR=0` and non-TTY output select the plain theme, which emits no
+   escape sequences at all. Script mode always renders plain frames.
+5. **`src/tui/app.ts` — IO runner.** Interactive mode owns raw mode, the alternate screen, hidden
+   cursor, stdin parsing and SIGWINCH; a single idempotent `restore()` runs on `q`, Ctrl+C, stdin
+   EOF, SIGTERM, SIGINT and exceptions. `--script` uses the same runner, reducer and renderer but
+   skips raw mode/alt-screen, writes plain frames to stdout and exits 0, so the real process can be
+   spawned in Vitest without a TTY.
+6. **`src/commands/tui.ts` and `src/cli.ts` — wiring.** `muninn tui` builds the service, resolves
+   the project and real branch, passes `--no-color`, and requires a TTY unless `--script`/`--keys`
+   is present.
+
+Script grammar: comma-separated tokens. Named keys are `enter`, `tab`, `shift+tab`, `esc`, `up`,
+`down`, `left`, `right`, `pgup`, `pgdn`, `home`, `end`, `backspace`, `space`, `ctrl+s` and `ctrl+c`;
+single characters are themselves; `type:text` feeds literal characters (with `\n`, `\t` and `\,`
+escapes). The E2E test builds the package, spawns `dist/cli.js`, creates an observation, observes a
+duplicate-key error, supersedes it, opens History and Timeline, and verifies the persisted links.

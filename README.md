@@ -134,9 +134,9 @@ tree-sitter pack sit on top of the same store and never change this contract.
   confidence and resolution. Freshness is reported, not assumed: the brief, `muninn_project status`
   and `muninn doctor` say when the graph is stale, and the MCP server refreshes it incrementally
   (debounced, bounded, `MUNINN_AUTO_INDEX=0` to disable) before answering graph questions.
-- **One engine, three surfaces.** The library, the CLI and the MCP server share `MemoryService`,
-  the same storage rules and the same output contracts; thirteen MCP tools cover memory, graph,
-  handoff and contract verification.
+- **One engine, four surfaces.** The library, the CLI, the MCP server and the interactive TUI share
+  `MemoryService`, the same storage rules and the same output contracts; thirteen MCP tools cover
+  memory, graph, handoff and contract verification.
 - **Agent-agnostic activation.** `initialize` instructions, per-agent rules files (a marked block in
   shared files, a dedicated file where the agent supports one), opt-in hooks and `muninn doctor`
   explain and fix why an agent is not seeing the memory, without assuming any one agent's format.
@@ -284,6 +284,54 @@ default is 8,000. Briefs expand dependency neighbors by default; `getSessionBrie
 false })` and MCP `expandGraph` / `expand_graph` disable that section. If the selected symbols have no
 stored dependencies, the section is omitted and a note explains why. A missing, inaccessible, or
 corrupt database yields an empty brief with an explanatory note instead of being created or repaired.
+
+## TUI
+
+`muninn tui` opens a minimal, keyboard-driven inspector for current memory, one key's version
+history and the derived timeline. It uses the same `MemoryService` as every other surface, writes
+nothing except when you save a form, and degrades to plain text with `NO_COLOR`, `TERM=dumb` or
+`--no-color`.
+
+```text
+MUNINN  my-app  (feat/tui)                                          4/4 active
+[1 Memory]  2 History   3 Timeline   4 Help
+> ● current  [decision]   auth@project    Auth is a port                       2h
+  ● current  [convention] style@global    Prefer small modules                 1d
+● 4 active · 2 shown · category:all scope:project
+j/k move · Enter details · / search · n new · s supersede · h history · ? help · q quit
+```
+
+The initial frame is intentionally a working surface, not a dashboard: the selected row is marked
+with `>`, every active row carries `● current`, and the footer always shows the keys that apply to
+the current screen.
+
+| Context | Keys |
+|---|---|
+| Global | `Tab` / `Shift+Tab` or `1`..`4` switch screens; `r` refresh; `?` help; `q` or `Ctrl+C` quit |
+| Memory | `j`/`k` or arrows move; `PgUp`/`PgDn`, `g`/`G`; `/` incremental search; `c` category; `o` scope; `Enter` details; `n` new observation; `s` supersede the selected key; `h` history |
+| History | `j`/`k` move; `[`/`]` change key; `Enter` details; `h` type a key |
+| Timeline | `j`/`k` move; `t` type filter; `o` scope filter; `a` toggle newest/oldest |
+| Forms | `Tab`/`Shift+Tab` fields; `←`/`→` category; `Enter` newline in content; `Ctrl+S` save; `Esc` cancel |
+| Detail/Help | `j`/`k` scroll; `Esc` (or `?` for help) close |
+
+The `n` form writes a new observation with the regular duplicate-key rules; a rejected key shows
+the service error in the status band and keeps the form open. `s` opens a replacement form with the
+key, category and scope prefilled. The previous entry is never deleted: it becomes `superseded`,
+stays in History with `supersedes` / `superseded_by` links, and appears as a supersession event in
+Timeline.
+
+### Script mode (no TTY)
+
+`--script` runs the real runner against the selected database, renders plain frames to stdout and
+exits `0`, which makes the TUI testable in CI and over SSH without a terminal:
+
+```sh
+muninn tui --script "n,type:Audit entry,tab,type:audit-key,tab,type:First body.,ctrl+s,h,enter,3,q"
+```
+
+Comma-separated tokens are named keys (`enter`, `tab`, `esc`, `up`, `down`, `left`, `right`, `pgup`,
+`pgdn`, `home`, `end`, `backspace`, `ctrl+s`, `ctrl+c`) or single characters. `type:text` types
+literal text; `\n` and `\t` insert a newline/tab and `\,` keeps a comma inside the payload.
 
 ## MCP
 

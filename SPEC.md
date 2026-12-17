@@ -300,6 +300,17 @@ Setup shall include `--project <absolute path>` only for configuration files con
 - `--json` returns only the event array; human output names timestamp, type, scope, summary and origin ID.
 - No timeline table is created, and the query works on a database created before the feature.
 
+**REQ-27 — Provide an interactive, testable memory TUI.** `muninn tui` shall provide a keyboard-driven terminal UI over the same `MemoryService`, with screens for current memory, one key's history and the derived timeline, plus a help view. It shall use no new runtime dependencies; keep the state/model, reducer and frame renderer pure and separately testable; render every frame at exactly the requested width and height with responsible truncation for narrow terminals and wide Unicode; degrade to no color under `NO_COLOR`, `TERM=dumb` or `--no-color`; sanitize terminal control characters; and restore raw mode, the cursor and the alternate screen on `q`, Ctrl+C, exceptions and SIGTERM. Creating or superseding an entry shall reuse `saveObservation` and its duplicate/supersession rules, surfacing service errors in a status band without crashing. `--script`/`--keys` shall run the real runner without a TTY, render plain frames and exit 0.
+
+**AC-27**
+- `Tab`/`Shift+Tab` and `1`..`4` switch Memory, History, Timeline and Help; the footer shows contextual keys.
+- Memory lists only active entries, marks each as current and supports category/scope filters, incremental search, scrolling, details, create and supersede forms.
+- History shows the complete chain oldest first with superseded/current markers and `supersedes`/`superseded_by` links; keys can be changed with `[`/`]`.
+- Timeline shows timestamp, type, scope, summary, origin id and replacement, with type/scope/order filters.
+- Frames are exact-width at 40/80/120 columns and do not overflow below 60 columns; CJK/emoji content stays aligned; plain mode contains no escape sequences.
+- Duplicate-key and invalid-supersession errors appear as notices and the form remains usable.
+- Script mode is covered by a spawned-process E2E and leaves the expected version chain in a temporary database.
+
 ## Domain model
 
 | Entity | Meaning | Key fields |

@@ -42,8 +42,11 @@ Vitest default; the repository config sets a 20-second timeout.
 - `src/mcp/` — MCP server, tool registry, Zod schemas, argument normalization, bounded stdio,
   compact result/schema projections (`compact.ts`, `schema-compact.ts`) and the debounced graph
   auto-index.
-- `src/commands/` — CLI handlers for memory, MCP, contract verification, setup, seed, index/graph,
-  project identity, migrate, handoff/end-session, doctor, snapshot/restore and hooks.
+- `src/tui/` — interactive terminal UI: pure state/view models (`model.ts`), pure reducer
+  (`reducer.ts`), exact-width frame renderer (`render.ts`, `text.ts`), color degradation
+  (`theme.ts`) and the IO runner (`app.ts`, alt-screen, raw mode, SIGWINCH and `--script`).
+- `src/commands/` — CLI handlers for memory, timeline, TUI, MCP, contract verification, setup, seed,
+  index/graph, project identity, migrate, handoff/end-session, doctor, snapshot/restore and hooks.
 - `src/setup/` — agent catalog and path resolution (`registry.ts`), JSON `mcpServers` / OpenCode `mcp`
   target merging (`json-target.ts`), dependency-free Codex TOML merge/diagnostics (`toml-target.ts`),
   the portable MCP configuration installer/diagnostic (`portable.ts`), and the marked agent rules

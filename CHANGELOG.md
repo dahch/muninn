@@ -25,6 +25,15 @@
   from observations, handoffs and supersession links (`updated_at` + `superseded_by`), with
   `--type`, `--scope`, `--order`, `--limit` and `--json`. It creates no table and works on existing
   databases.
+- **Interactive memory TUI.** `muninn tui` inspects current memory, one key's full history and the
+  derived timeline in the terminal, with Memory, History, Timeline and Help screens, incremental
+  search, category/scope filters, detail panels, create/supersede forms, contextual footers and a
+  legend for the append-only model. The state model, reducer, frame renderer and color theme are
+  pure and dependency-free; the runner owns raw mode, the alternate screen, SIGWINCH and guaranteed
+  restoration on quit, Ctrl+C, exceptions and SIGTERM. Color degrades from truecolor to 256 to basic
+  ANSI to no color (`NO_COLOR`, `TERM=dumb`, `--no-color`), and wide/CJK text keeps exact frame
+  alignment. `--script`/`--keys` runs the real runner without a TTY, renders plain frames and exits
+  0, which powers the spawned-process end-to-end tests.
 
 ### Changed
 
