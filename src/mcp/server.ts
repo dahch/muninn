@@ -30,6 +30,10 @@ import {
   type ObservationCategory,
   type SymbolInput,
 } from "../service/index.js";
+import {
+  buildFallbackServerInstructions,
+  buildServerInstructionsFromRules,
+} from "../agent-rules.js";
 import { verifyTypeScriptContracts } from "../contracts/compiler.js";
 import {
   memoryDbPath,
@@ -1376,30 +1380,22 @@ export function buildServerInstructions(
   sessionAware = false
 ): string {
   if (sessionAware) {
-    return [
-      "Muninn is the persistent memory for this DSH session. The session's working directory is resolved when you call muninn_bootstrap.",
-      "Rules:",
-      "1. Call muninn_bootstrap once at the start. If the session folder is a workspace with several projects, it lists them: choose the one you are working on with muninn_project action=\"use\" and the project path, then call muninn_bootstrap again.",
-      "2. Before designing a change, use muninn_search, muninn_explore or muninn_graph instead of re-reading the repository.",
-      "3. When the session settles a decision, convention, constraint, discovery or bugfix, save it with muninn_save. Use topicKey for anything a later decision could replace.",
-      "4. Before finishing, call muninn_handoff with the goal, the current state, the next steps and any open questions.",
-    ].join("\n");
+    return buildServerInstructionsFromRules(
+      "Muninn is the persistent memory for this DSH session. The session's working directory is resolved when you call `muninn_bootstrap`."
+    );
   }
   try {
     const context = resolveProjectContext({
       explicitRoot: projectRoot ?? process.cwd(),
     });
-    return [
+    return buildServerInstructionsFromRules(
       `Muninn is the persistent memory for the project "${context.name}" at ${context.rootPath}.`,
-      "Rules:",
-      "1. Call muninn_bootstrap once at the start of a session; it returns the project brief, including where the last session stopped.",
-      "2. Before designing a change, use muninn_search or muninn_inspect_symbol instead of re-reading the repository.",
-      "3. When the session settles a decision, convention, constraint, discovery or bugfix, save it with muninn_save. Use topicKey for anything a later decision could replace.",
-      "4. Before finishing, call muninn_handoff with the goal, the current state, the next steps and any open questions.",
-      'If the working directory is not the project, call muninn_project with action "use" and the project path first.',
-    ].join("\n");
+      [
+        "If the working directory is not the project, call `muninn_project` action `use` with the project path first.",
+      ]
+    );
   } catch {
-    return "Muninn holds persistent project memory. Call muninn_bootstrap at the start of a session, save settled knowledge with muninn_save, and call muninn_handoff before finishing.";
+    return buildFallbackServerInstructions();
   }
 }
 
