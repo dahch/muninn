@@ -86,7 +86,7 @@ db.pragma("recursive_triggers = ON");
 
 If pragma initialization or DDL execution throws an exception, `getDatabase` immediately closes the database handle before re-throwing, ensuring no leaked file descriptors or locks.
 
-After the DDL runs, `getDatabase` inspects `PRAGMA table_info(observations)` and adds only the missing lifecycle columns with `ALTER TABLE` (`status` defaulting to `active`, and nullable `superseded_by`). The migration is idempotent and never recreates tables or changes the existing FTS triggers.
+After the DDL runs, `getDatabase` inspects `PRAGMA table_info(observations)` and adds only the missing lifecycle columns with `ALTER TABLE` (`status` defaulting to `active`, nullable `superseded_by`, and nullable `supersedes`). The migration is idempotent, never recreates tables, changes existing FTS triggers, or rewrites a row's lifecycle state; existing active rows remain current.
 
 ### Read-Only Access for Session Bootstrap
 
@@ -127,6 +127,7 @@ erDiagram
         text content
         text topic_key
         text status
+        text supersedes
         text superseded_by
         datetime created_at
         datetime updated_at
@@ -167,9 +168,9 @@ erDiagram
    - `project_id TEXT NOT NULL` with `FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE`.
    - `category TEXT NOT NULL` constrained by `CHECK(category IN ('decision', 'convention', 'discovery', 'bugfix', 'architecture'))`.
    - `title TEXT NOT NULL`, `content TEXT NOT NULL`, `topic_key TEXT`.
-   - `status TEXT NOT NULL DEFAULT 'active'` constrained to `active` or `superseded`, plus nullable `superseded_by TEXT` linking to the replacing observation.
-   - Timestamps `created_at` and `updated_at`.
-   - Indexes: `idx_observations_project_id`, `idx_observations_updated_at`, and `idx_observations_project_updated ON observations(project_id, updated_at DESC, created_at DESC)`.
+   - `status TEXT NOT NULL DEFAULT 'active'` constrained to `active` or `superseded`, nullable `superseded_by TEXT` linking to the replacing observation, and nullable `supersedes TEXT` linking to the direct predecessor. The pair makes every version chain readable in both directions; legacy rows may have only `superseded_by`.
+   - Timestamps `created_at` and `updated_at`. The `updated_at` value marks the supersession moment for a retired row.
+   - Indexes: `idx_observations_project_id`, `idx_observations_updated_at`, `idx_observations_project_updated ON observations(project_id, updated_at DESC, created_at DESC)`, and `idx_observations_topic_status ON observations(project_id, category, topic_key, status)` for duplicate detection and history lookup. The last index is created by migration after the lifecycle columns exist so pre-v2 databases still open.
 
 3. **`observations_fts` (SQLite FTS5 Virtual Table)**:
    - External-content FTS5 table indexing `title`, `content`, and `topic_key` referencing `observations` via `content='observations', content_rowid='rowid'`.
@@ -255,7 +256,7 @@ flowchart TD
 
 #### 1. `saveObservation(input: SaveObservationInput): ObservationWithEntities`
 
-Creates a new observation and links code symbols in a single atomic transaction (`db.transaction`). When the new category is `decision` and `supersedesTopicKey` (or `supersedes_topic_key`) is supplied, the same transaction also marks matching active decisions in the same project as `superseded` and sets `superseded_by` to the new observation ID. Other categories, other projects, other topic keys, and already-superseded rows are left unchanged, and the new row never supersedes itself.
+Creates a new observation and links code symbols in a single atomic transaction (`db.transaction`). The memory is append-only: an existing row is never overwritten or deleted. A topic key is unique among active observations of the same category in the same project/scope. Without a supersession request, a duplicate active key is rejected with an error that names `--supersedes <key>` and `--history <key>`. With `supersedes` (aliases `supersedes_key`, `supersedesTopicKey`, `supersedes_topic_key`), the key is validated to have an active entry; missing keys and chains with no active entry fail. The same transaction marks every active row with that key as `superseded`, sets `superseded_by` to the new observation ID, stores the most recent predecessor in the new row's `supersedes`, and inserts the new row as `active`. The new row inherits the key when omitted; a different new key is rejected so one history cannot split into two chains. The new row never supersedes itself.
 
 ```mermaid
 sequenceDiagram
@@ -264,14 +265,22 @@ sequenceDiagram
     participant DB as SQLite DB
     participant T as FTS5 Triggers
 
-    C->>S: saveObservation(category, title, content, topic_key?, supersedesTopicKey?, symbols)
+    C->>S: saveObservation(category, title, content, topic_key?, supersedes?, symbols)
     Note over S: Validate category against VALID_CATEGORIES
     Note over S: Verify title & content are non-empty strings
     S->>DB: BEGIN TRANSACTION
-    S->>DB: INSERT INTO observations (id, project_id, category, title, content, topic_key)
+    opt topic key supplied
+        S->>DB: SELECT active rows WHERE same project, category and topic_key
+        alt supersedes supplied
+            S->>S: Fail if no active row exists (missing or already superseded)
+        else no supersedes supplied
+            S->>S: Fail if an active row exists (duplicate key)
+        end
+    end
+    S->>DB: INSERT INTO observations (..., topic_key, supersedes)
     DB-->>T: obs_ai trigger fires to update observations_fts
-    opt category is decision and supersedesTopicKey supplied
-        S->>DB: UPDATE observations SET status = 'superseded', superseded_by = new id WHERE same project, decision, matching topic key, active, id != new id
+    opt supersedes supplied
+        S->>DB: UPDATE observations SET status = 'superseded', superseded_by = new id WHERE same project, category, topic key, active, id != new id
     end
     loop For each symbol
         Note over S: normalizeSymbol(symbol)
@@ -290,8 +299,8 @@ sequenceDiagram
 - **Category Validation**: Must match one of `VALID_CATEGORIES` (`"decision"`, `"convention"`, `"discovery"`, `"bugfix"`, `"architecture"`). Throws an error for invalid categories.
 - **Symbol Normalization (`normalizeSymbol`)**: Accepts string shorthand (`"src/db.ts::connect"`, `"src/config.ts"`, `"myFunc"`) or structured objects (`{ name, filePath, type, identifier }`). Generates canonical identifiers, resolves file paths, and assigns entity types (`file`, `function`, `class`, `interface`, `module`).
 - **Entity Deduplication**: Identical normalized symbols within the same observation input are deduplicated before insertion.
-- **Transaction Safety**: Insertion of the observation row, any explicit decision supersession, creation of new entities, and linking in `observation_entities` are completely atomic.
-- **Lifecycle Result**: Returned observations expose `status` and `superseded_by` alongside the existing fields.
+- **Transaction Safety**: Insertion of the observation row, duplicate validation, any explicit supersession, creation of new entities, and linking in `observation_entities` are completely atomic.
+- **Lifecycle Result**: Returned observations expose `status`, `supersedes` and `superseded_by` alongside the existing fields. Legacy databases with several active rows for a key can retire all of them with one explicit supersession; every retired row remains in the database.
 
 #### 2. `search(options: SearchOptions): SearchResult[]`
 
@@ -334,6 +343,33 @@ Retrieves recent observations for context window injection:
   - Joins between observations and entities are loaded in batches of at most 500 observation IDs at a time (`WHERE oe.observation_id IN (?, ?, ...)`).
   - This avoids exceeding SQLite host parameter limits (`SQLITE_LIMIT_VARIABLE_NUMBER`) even when requesting up to 500 observations.
 - **Limit Clamping**: Limits are clamped between `1` and `500` (default: `20`).
+
+#### 3a. `listObservations(options?: ListObservationsOptions): ObservationListItem[]`
+
+Lists observations across the project store and, when requested, the global store.
+
+- **Scope**: `project` (default), `global`, or `all`. The project query filters `scope = 'project'`; global rows are read from the cross-project database read-only. A missing or corrupt global store yields no global rows.
+- **Filters**: optional `key` (`topic_key`), `category`, and a bounded limit (default 20, maximum 500).
+- **Lifecycle**: active rows only by default; `includeSuperseded: true` includes both statuses. Every result carries `is_current = (status === 'active')` so a CLI/JSON consumer can label the current entry without re-deriving it.
+- **Ordering**: `updated_at DESC, created_at DESC` with a stable id tie-break across the two stores. Project rows have their linked entities hydrated; global rows carry an empty entity list.
+
+#### 3b. `getObservationHistory(key, options?): ObservationHistory`
+
+Returns the complete chain for one topic key, oldest first.
+
+- **Collect**: seed rows with the key (optionally filtered by category) in `project`, `global`, or both scopes; then follow `supersedes` backwards, `superseded_by` forwards, and reverse links (`WHERE superseded_by = current.id`) to include rows written before the `supersedes` column existed. The walk is bounded at 200 rows.
+- **Links**: each entry returns `supersedes` and `superseded_by`; a missing backward link is derived from the forward link of the predecessor, so legacy chains print completely.
+- **Status**: `is_current` is true only for the active row; previous rows keep `status = 'superseded'` and their original title, body and timestamp.
+- **Order**: `created_at ASC`, then row id, then observation id. An unknown key returns an empty `entries` array.
+
+#### 3c. `getTimeline(options?: TimelineOptions): TimelineEvent[]`
+
+Derives a chronological activity feed without a table of its own.
+
+- **Sources**: project observations (`created_at`), project handoffs (`created_at`), and supersession events (`updated_at` + `superseded_by`) for both record types. Global observations contribute when `scope` is `global` or `all`; handoffs are project-only.
+- **Event**: `{ id, type, source_type, timestamp, scope, summary, title, category, status, key, replaces_id, replaces_title, project_id }`. Summaries are bounded to 160 characters; the origin `id` is always the source record.
+- **Filters**: `type` (`observation`, `handoff`, `supersession`, `all`), `scope` (`project`, `global`, `all`), `order` (`desc` default, `asc`), and `limit` (default 50, maximum 500).
+- **Determinism**: timestamps parse SQLite and ISO forms to epoch milliseconds; equal timestamps fall back to the raw timestamp, id and type. No timeline table or row is written.
 
 #### 4. `linkSymbol(inputOrObsId, symbolArg)`
 
@@ -586,7 +622,7 @@ The exported `MUNINN_TOOLS: Tool[]` array is dynamically generated from `TOOL_RE
 
 | Tool | Schema | Bounds & Validation Constraints | Handler Action |
 |---|---|---|---|
-| `muninn_save` | `MuninnSaveSchema` | - `category`: Enum (`decision`, `convention`, `discovery`, `bugfix`, `architecture`)<br>- `title`: Trimmed string, 1–1,000 chars<br>- `content`: Trimmed string, 1–1,000,000 chars<br>- `topicKey`: Optional trimmed string, max 256 chars<br>- `supersedesTopicKey` / `supersedes_topic_key`: Optional trimmed string, max 256 chars<br>- `symbols`: Optional array, max 500 items (string or `SymbolSchema`) | `service.saveObservation(input)` |
+| `muninn_save` | `MuninnSaveSchema` | - `category`: Enum (`decision`, `convention`, `discovery`, `bugfix`, `architecture`)<br>- `title`: Trimmed string, 1–1,000 chars<br>- `content`: Trimmed string, 1–1,000,000 chars<br>- `topicKey`: Optional trimmed string, max 256 chars<br>- `supersedes` / `supersedes_key`: Optional active key this entry replaces, max 256 chars<br>- `supersedesTopicKey` / `supersedes_topic_key`: Backwards-compatible aliases<br>- `symbols`: Optional array, max 500 items (string or `SymbolSchema`) | `service.saveObservation(input)` |
 | `muninn_search` | `MuninnSearchSchema` | - `query`: Trimmed string, 1–2,000 chars<br>- `category`: Optional category enum<br>- `limit`: Optional integer, 1–500, default: 10<br>- `allProjects`: Optional boolean<br>- `includeSuperseded` / `include_superseded`: Optional boolean, default `false` | `service.search(input)` |
 | `muninn_context` | `MuninnContextSchema` | - `limit`: Optional integer, 1–500, default: 20<br>- `category`: Optional category enum<br>- `topicKey`: Optional trimmed string, max 256 chars<br>- `allProjects`: Optional boolean<br>- `includeSuperseded` / `include_superseded`: Optional boolean, default `false` | `service.getContext(input)` |
 | `muninn_link_symbol` | `MuninnLinkSymbolSchema` | - `observationId`: Trimmed string, min 1 char<br>- `symbol`: String (min 1 char) or `SymbolSchema` object | `service.linkSymbol(input.observationId, input.symbol)` |
@@ -598,7 +634,7 @@ The exported `MUNINN_TOOLS: Tool[]` array is dynamically generated from `TOOL_RE
 | `muninn_explore` | `MuninnExploreSchema` | `question`, optional `paths`, `budget`, `limit` | `buildExplore`: budgeted Markdown with source, callers, callees and related decisions (ADR-23) |
 | `muninn_graph` | `MuninnGraphSchema` | `query`: node | callers | callees | impact | implementations | imports | cycles | tests | files; `target`, `depth`, `limit` | Bounded graph queries over the `code_*` tables |
 | `muninn_code_search` | `MuninnCodeSearchSchema` | `query`, optional `language`, `kind`, `limit` | FTS5 symbol search |
-| `muninn_verify_contract` | `MuninnVerifyContractSchema` | - `files`: Optional array of strings or single string (transformed to array), max 500 items, 1–1,000 chars per path<br>- `projectRoot` / `project_root`: Optional trimmed string (enforced inside permitted project root) | `verifyTypeScriptContracts(targetRoot, files)` returning `{ valid, errorsCount, diagnostics }` with line/column locations and visual code snippets |
+| `muninn_verify_contract` | `MuninnVerifyContractSchema` | - `files`: Optional array of strings or single string (transformed to array), max 500 items, 1–1,000 chars per path<br>- `projectRoot` / `project_root`: Optional trimmed string (enforced inside permitted project root)<br>- `configFile` / `tsconfig` / `config_file`: Optional explicit tsconfig path, contained to the project root | `verifyTypeScriptContracts(targetRoot, files, { configFile })` returning `{ valid, errorsCount, diagnostics, summary, truncated, environment, configFiles }` with line/column locations and visual code snippets |
 
 #### Symbol Schema Refinement (`SymbolSchema`)
 
@@ -738,6 +774,30 @@ flowchart TD
     - Code symbol linkages: `Symbols: <path1>, <path2>`
   - Guarantees database closure in `finally`.
 
+#### 2a. `muninn memory save`
+- **Purpose**: Appends an observation from the terminal, including an explicit supersession.
+- **Workflow**:
+  - Requires `--category`, `--title` and `--content`; accepts `--key`, `--supersedes`,
+    `--scope project|global`, `--agent`, `--session`, `--tags a,b`, `--files a,b` and `--json`.
+  - Calls `service.saveObservation({ category, title, content, topicKey, supersedes, scope, ... })`.
+  - A bare value flag (`--supersedes` followed by no value) is a usage error rather than a silently
+    ignored option. Duplicate active keys and invalid supersessions surface the service error and set
+    `process.exitCode = 1`; nothing is written.
+  - Human output prints the new id and key and, when present, the predecessor id; `--json` prints the
+    complete returned observation.
+
+#### 2b. `muninn memory list`
+- **Purpose**: Reads current memory or one key's complete version chain.
+- **Workflow**:
+  - Default: `service.listObservations({ key?, category?, scope, limit? })` returns active rows only,
+    each marked `is_current`; the CLI prints a visible `(current)` marker.
+  - `--history <key>`: `service.getObservationHistory(key, { category?, scope? })` returns the chain
+    oldest first; the CLI prints each entry's timestamp, category, title, id, scope, status, and the
+    `supersedes` / `superseded_by` links. Only the active row is marked `(current)`.
+  - `--scope` accepts `project` (default), `global`, or `all`; `--limit` is a positive integer.
+  - `--json` prints the service result (an array for the default listing, `{ key, category, entries }`
+    for history). Unknown keys print an explanatory message instead of failing.
+
 #### 3. `muninn memory sync [--import]`
 - **Purpose**: Exports observations to the portable `memories.jsonl` or imports them from an existing `.jsonl` file.
 - **Workflow**:
@@ -833,21 +893,44 @@ flowchart TD
     separate per-file rules report identifying all agents sharing that file, and sets exit code 1 on
     `Outcome: failed`.
 
+### Timeline Command (`src/commands/timeline.ts`)
+
+#### `muninn timeline [--type ...] [--scope ...] [--order ...] [--limit ...] [--json]`
+
+- **Purpose**: Prints the derived chronological feed from observations, handoffs and supersessions.
+- **Workflow**:
+  - Validates `--type` (`observation`, `handoff`, `supersession`, `all`) and `--scope` (`project`,
+    `global`, `all`), `--order` (`asc`, `desc`) and a positive `--limit`.
+  - Calls `service.getTimeline({ type, scope, order, limit })`; the service reads the project store
+    and, for global/all scope, the global store read-only.
+  - Human output prints one line per event: timestamp, type, scope, sanitized summary and the origin
+    id plus `replaces` when the event is a supersession. `--json` prints only the event array.
+  - Creates no table and writes no rows.
+
 ### TypeScript Contract Verification Command (`src/commands/check.ts`)
 
-#### `muninn check [files...] [--project <path>]`
+#### `muninn check [files...] [--project <path>] [--tsconfig <path>]`
 - **Purpose**: Static verification of TypeScript execution contracts and type consistency via the TypeScript Compiler API without compiling or emitting JavaScript files.
 - **Workflow**:
   - Parses target files from positionals or checks the entire project root.
   - Resolves project root via `--project <path>`, `--root <path>`, or `process.cwd()`.
-  - Invokes `verifyTypeScriptContracts(projectRoot, targetFiles)`.
+  - Passes `--tsconfig` as the explicit `configFile` override; without it each target selects its
+    nearest including config (test files prefer `tsconfig.test.json`/`tsconfig.spec.json`).
+  - Invokes `verifyTypeScriptContracts(projectRoot, targetFiles, { configFile })`.
+  - Prints `Summary: TSxxxx ×N, ...` from `result.summary` before the diagnostics. The service caps
+    the returned diagnostics at 25; the CLI prints `+N more diagnostic(s) omitted` when
+    `result.truncated`. Environment diagnostics print as `[ENV] ERROR · ENVIRONMENT`.
   - **Pass Path** (`result.valid === true`):
     - Prints green status: `✔ TypeScript contracts verified: 0 errors (N diagnostic(s)).`
-    - If non-error diagnostics (warnings or suggestions) exist, prints formatted location details and visual code snippets.
+    - If non-error diagnostics (warnings or suggestions) exist, prints the summary, formatted
+      location details and visual code snippets.
   - **Fail Path** (`result.valid === false`):
-    - Prints bold red header: `✖ TypeScript contracts check failed with N error(s):`
-    - Prints each diagnostic with file path, line, character, error code (e.g. `[TS2322]`), category, message, and visual caret underline snippet.
-    - Sets `process.exitCode = 1` for terminal automation and CI pipelines.
+    - Prints bold red header: `✖ TypeScript contracts check failed with N error(s):` followed by the
+      code summary.
+    - Prints each returned diagnostic with file path, line, character, error code (e.g. `[TS2322]`),
+      category, message, and visual caret underline snippet.
+    - Sets `process.exitCode = 1` for terminal automation and CI pipelines. An environment-only
+      failure still exits 1 (soft fail-closed), but reports one actionable `ENV` diagnostic.
 
 ### Error Handling & Process Exit Protocol
 
@@ -868,82 +951,88 @@ Static verification of code contracts is implemented in `src/contracts/compiler.
 4. **Sandboxed & Fail-Closed**: Target files and configuration files are strictly bounded within `projectRoot`. Missing target files or invalid configuration files fail closed immediately.
 5. **Report Formatting for Orchestrators**: `formatDiagnosticsReport` produces machine-parsable Markdown with verdict markers (`### Overall gate: 🔴\n🛑 BLOCKED: ...`). An embedding orchestrator can feed that report into its own fix loop; this package only exports the formatter and the CLI output.
 
-### Configuration Discovery & Containment (`loadProjectConfig`)
+### Configuration Discovery & Containment (`loadConfigFile`)
 
-Configuration discovery enforces strict directory isolation:
+Configuration discovery is per target and never leaves the project root:
 
-```ts
-export function loadProjectConfig(projectRoot: string): {
-  configPath: string | undefined;
-  options: ts.CompilerOptions;
-  fileNames: string[];
-  errors: ts.Diagnostic[];
-}
-```
-
-- **Strict Root Resolution (`REV-005`, `SEC-007`)**: Resolves `path.join(resolvedRoot, "tsconfig.json")`. The loader explicitly refrains from walking parent directories (`ts.findConfigFile` is deliberately avoided) to prevent path traversal outside the project repository.
-- **Safe Fallback (`DEFAULT_COMPILER_OPTIONS`)**: If `tsconfig.json` does not exist, safe default compiler options are applied:
-  - `target: ts.ScriptTarget.ES2022`
-  - `module: ts.ModuleKind.NodeNext`
-  - `moduleResolution: ts.ModuleResolutionKind.NodeNext`
-  - `strict: true`
-  - `esModuleInterop: true`
-  - `skipLibCheck: true`
-  - `allowJs: true`
-  - `noEmit: true`
-- **Fail-Closed Parse Errors (`REV-002`)**: If `tsconfig.json` exists but contains syntax or configuration errors, `loadProjectConfig` returns the diagnostic errors, causing `verifyTypeScriptContracts` to fail immediately and report the configuration flaw.
+- **Root-only compatibility helper**: `loadProjectConfig(projectRoot)` keeps the historical
+  `tsconfig.json`-at-the-root behavior for API consumers.
+- **Per-target selection**: the new `loadConfigFile(configPath)` parses one config (with
+  `configFileName` passed so `extends` resolves correctly) and sets `options.configFilePath`, which
+  makes type-library resolution follow the config directory instead of the process cwd.
+- **Candidate chain**: starting at the target's directory and walking up to the project root, a test
+  file (`.test.`, `.spec.`, `__tests__/`) considers `tsconfig.test.json`/`tsconfig.spec.json` before
+  `tsconfig.json`; every other file considers only `tsconfig.json`.
+- **The config that actually includes the target wins**: candidates are parsed (cached per run) and
+  `parsed.fileNames` is checked. This makes solution references/monorepos choose the package config
+  that owns the file even when the root config is a solution stub. A test config that includes the
+  target wins over the standard config; otherwise the nearest including config wins; the nearest
+  candidate is the fallback. A malformed nearest config stays selected so its error is reported.
+- **Override**: `verifyTypeScriptContracts(..., { configFile })` (CLI `--tsconfig`, MCP
+  `configFile`/`tsconfig`/`config_file`) always wins. Overrides outside the project root fail with
+  `TS6054`; missing overrides fail with `TS6053`.
+- **Safe fallback**: without a config, `DEFAULT_COMPILER_OPTIONS` applies (ES2022, NodeNext, strict,
+  `esModuleInterop`, `skipLibCheck`, `allowJs`, `noEmit`).
+- **Fail-closed parse errors**: malformed configs return their diagnostics instead of compiling.
+  `TS18003` ("no inputs") is ignored because a solution-style config is completed by the targets.
 
 ### Target File Resolution & Traversal Containment (`resolveTargetFiles`)
 
 Path validation protects against directory traversal and non-existent targets:
 
-```ts
-export function resolveTargetFiles(
-  projectRoot: string,
-  filePaths?: string[]
-): ResolveTargetFilesResult
-```
+- **Path Traversal Guard (`SEC-001`)**: `TS6054` when the target or an override is outside the root.
+- **File Existence Guard (`REV-003`)**: `TS6053` for a missing target or override file.
 
-- **Path Traversal Guard (`SEC-001`)**: Computes `path.relative(projectRoot, resolved)`. If the relative path starts with `..` or is absolute, validation fails immediately with error code `TS6054` (`File '<path>' is outside project root.`).
-- **File Existence Guard (`REV-003`)**: Validates that each target file exists on disk and is a regular file (`fs.statSync(resolved).isFile()`). Missing files trigger `TS6053` (`File '<path>' not found.`).
-
-### Targeted Compilation & Diagnostics Pipeline (`verifyTypeScriptContracts`)
-
-The verification pipeline executes in seven distinct phases:
+### Compilation, Environment Classification and Output Caps
 
 ```mermaid
 flowchart TD
-    A["verifyTypeScriptContracts(projectRoot, filePaths)"] --> B["resolveTargetFiles() (SEC-001, REV-003)"]
-    B -- invalid path / missing file --> ERR1["Return failure ContractVerificationResult"]
-    B -- valid --> C["loadProjectConfig() (REV-005, SEC-007)"]
-    C -- config parse errors --> ERR2["Return configuration diagnostics"]
-    C -- valid config --> D{"Determine rootNames"}
-    D -- filePaths provided --> E["rootNames = targetFiles (REV-004)"]
-    D -- tsconfig fileNames --> F["rootNames = fileNames"]
-    D -- fallback --> G["findSourceFilesInDir(src/)"]
-    E & F & G --> H["ts.createProgram({ rootNames, options })"]
-    H --> I["Collect optionsDiagnostics + globalDiagnostics"]
-    H --> J["Iterate checkFiles → ts.getPreEmitDiagnostics(program, file)"]
-    I & J --> K["Deduplicate diagnostics by file:pos:code:message"]
-    K --> L["Filter diagnostics: skip node_modules & outside root (SEC-004)"]
-    L --> M["Format diagnostics with visual snippets"]
-    M --> N{"errorsCount === 0?"}
-    N -- yes --> PASS["valid: true, errorsCount: 0"]
-    N -- no --> FAIL["valid: false, errorsCount: N"]
+    A["verifyTypeScriptContracts(projectRoot, files?, {configFile?})"] --> B["resolveTargetFiles()"]
+    B -- invalid --> ERR["TS6053/TS6054 failure"]
+    B -- valid --> C["selectConfigForTarget() or override"]
+    C --> D["Group targets by config"]
+    D --> E["rootNames = config.fileNames + targets"]
+    E --> F["resolve types; remove unresolved entries"]
+    F --> G["ts.createProgram(rootNames, effective options)"]
+    G --> H["options/global + per-target syntactic/semantic diagnostics"]
+    H --> I{"environment degraded?"}
+    I -- yes --> J["remove ambient candidates; add one ENV diagnostic"]
+    I -- no --> K["keep every diagnostic"]
+    J & K --> L["dedupe, sort, summarize by code"]
+    L --> M["cap at 25, set truncated"]
 ```
 
-1. **Targeted `rootNames` Optimization (`REV-004`, `SEC-005`)**: When verifying specific files, only those files are passed as `rootNames` to `ts.createProgram`, minimizing symbol resolution overhead.
-2. **Pre-Emit Diagnostics Collection**: Gathers `program.getOptionsDiagnostics()`, `program.getGlobalDiagnostics()`, and for each target file, `ts.getPreEmitDiagnostics(program, sourceFile)`.
-3. **Diagnostic Deduplication**: Eliminates duplicate diagnostics caused by multiple source file import graphs using a composite key: `${fileName}:${start}:${code}:${messageText}`.
-4. **Project Boundary & `node_modules` Filtering (`SEC-004`)**: Excludes diagnostics originating within `node_modules` or outside `projectRoot` (using trailing path separators to prevent prefix collisions).
-5. **Structured Return Shape**: Returns `ContractVerificationResult`:
-   ```ts
-   export interface ContractVerificationResult {
-     valid: boolean;
-     errorsCount: number;
-     diagnostics: FormattedDiagnostic[];
-   }
-   ```
+- **Ambient declarations stay visible**: the program includes the selected config's `rootNames`
+  (including `.d.ts` files) plus every target. This fixes the false `TS2304` when one target was
+  checked alone; only diagnostics belonging to the requested targets are reported.
+- **Type resolution**: `compilerOptions.types` is resolved with
+  `ts.resolveTypeReferenceDirective` against the config directory. Unresolved names are removed from
+  the effective options and recorded. `node_modules` absence is detected from the config directory
+  up to the project root.
+- **Exact environment allowlist**: `TS2688`; `TS2304`/`TS2593`/`TS2580`/`TS2584`/`TS2591` for the
+  documented test-runner/Node/DOM global names in `AMBIENT_GLOBAL_NAMES`; and `TS2307` for Node
+  builtins or test-runner/type-only module roots in `TEST_RUNNER_MODULE_ROOTS`. Everything else is a
+  contract error. With healthy `node_modules` and resolved `types`, even an allowlisted `TS2307`
+  remains a contract error.
+- **Soft fail-closed**: when `types` are unresolved, `node_modules` is absent and ambient candidates
+  exist, or an explicit environment code appears, the ambient candidates are replaced by one
+  `ENV` diagnostic (`environment: true`) with install and `--tsconfig` guidance. The result stays
+  `valid: false`; real non-environment diagnostics are still reported alongside it.
+- **Bounded output**: diagnostics are deduped and sorted (environment first, then file/line/code), the
+  full count per code is stored in `summary`, at most `MAX_CONTRACT_DIAGNOSTICS` (25) are returned,
+  and `truncated` reports the remainder.
+- **Return shape** (new fields are additive):
+  ```ts
+  export interface ContractVerificationResult {
+    valid: boolean;
+    errorsCount: number;
+    diagnostics: FormattedDiagnostic[];
+    summary?: Record<string, number>;
+    truncated?: boolean;
+    environment?: ContractEnvironmentReport;
+    configFiles?: string[];
+  }
+  ```
 
 ### Visual Caret Snippet Generation (`createVisualSnippet`)
 
@@ -982,6 +1071,7 @@ export function createVisualSnippet(
   ```markdown
   ### TypeScript Compiler Contract: 🔴 BLOCKED
   Found 1 type compilation error(s):
+  Summary: TS2322 ×1
 
   - **src/app.ts:12:7** [TS2322] (ERROR): Type 'string' is not assignable to type 'number'.
   ```typescript
@@ -1196,13 +1286,23 @@ entry (a Muninn entry whose command is `huginn`) is skipped without `--force` an
 
 Rules are managed per resolved project-contained path, not per agent: selected agents that share a
 rules file (most notably the `AGENTS.md` destinations) are grouped before inspection or writing, so one
-file receives at most one block and one report. The managed block is delimited by
-`<!-- muninn:rules:start -->` and `<!-- muninn:rules:end -->`; it recommends `muninn_bootstrap` at
-session start, `muninn_search` / `muninn_inspect_symbol` before a design change, and
-`muninn_verify_contract` before completion, and never mentions Huginn. A missing file is created only
-on a real write. Existing content is preserved; the block is appended with a stable separator or only
-the managed range is replaced. A matching block is `present`, while a differing managed block is
-rewritten.
+file receives at most one block and one report. The text lives in one dependency-free module,
+`src/agent-rules.ts`, and every surface derives from `MUNINN_RULES_BULLETS`: the marked block, the
+dedicated-file content, and the MCP `initialize` instructions. The bullets cover all thirteen
+registered tools and the memory conventions (bootstrap/workspace selection, tool map, `topicKey` and
+`scope`, provenance, explicit `supersedes`, history with `includeSuperseded`, handoff, graph
+freshness/indexing, contract verification with `environment: true`, and the no-manual-SQLite/JSONL
+boundary). No surface keeps a second tool list.
+
+The managed block is delimited by `<!-- muninn:rules:start -->` and `<!-- muninn:rules:end -->` and
+never mentions Huginn. A missing file is created only on a real write. Existing content is preserved;
+the block is appended with a stable separator or only the managed range is replaced. A block whose
+bytes equal `MUNINN_RULES_BLOCK` is `present`; a managed block that exists but differs is `outdated`.
+Dedicated files are `present` when their trimmed content equals `MUNINN_DEDICATED_RULES`, `outdated`
+when they exist with the ownership heading but drift, and otherwise `malformed` (refused without a
+safe ownership signal). Normal setup refreshes both `outdated` forms in place and reports `written`;
+a second run reports `present` with `changed: false`. `--status` reports `outdated` without writing,
+and `--dry-run` reports the planned `written` outcome without touching the file.
 
 A complete `<!-- huginn:muninn-rules:start -->` block is diagnosed as `stale`. Without `--force` it is
 left byte-identical and reported as `stale`; with `--force` it is replaced by the managed block while
@@ -1211,8 +1311,8 @@ including an unterminated legacy block, are fatal because the safe replacement b
 Like MCP configuration, a rules path is screened with `checkDocPath` for inspection and
 `assertDocPath` immediately before writing, a final symlink or non-regular file is refused, and writes
 reuse `safeWriteAtomic` with existing-mode preservation or `0o600` for new files. Status is read-only
-and reports `absent` / `present` / `stale` / `malformed`; normal and dry-run report `written` /
-`present` / `stale` / `failed`.
+and reports `absent` / `present` / `outdated` / `stale` / `malformed`; normal and dry-run report
+`written` / `present` / `stale` / `failed`.
 
 ### Codex TOML target
 
@@ -1306,8 +1406,10 @@ malformed file during `--dry-run` or `--status`), an invalid `--home` or `--proj
 or unknown `--agent`, `--no-portable` without `--agent`, an incompatible `--list` combination, or an
 unknown top-level command. Normal setup and dry-run stop at the first fatal file error and retain earlier
 successful writes; status continues through all applicable destinations and reports every error. Rules
-results use `written`/`present`/`stale`/`failed`, report the shared rules path and its selected agents,
-and never change the MCP outcome or exit code unless the rules operation itself fails.
+states include `outdated` in addition to `absent`/`present`/`stale`/`malformed`; outcomes remain
+`written`/`present`/`stale`/`failed`, and a report names the shared rules path and its selected agents.
+The rules operation never changes the MCP outcome or exit code unless it fails itself; `outdated` is a
+warning in `doctor` and status, not a fatal status error.
 
 ## 8. Portable Identity, Handoff Memory and the Code Graph (0.3)
 
@@ -1326,13 +1428,17 @@ restores the old resolution for migration. `getDatabase` still screens the final
 `assertDocPath`; because the database now lives outside the project, only the symlink rule applies
 to it, which is the intended containment change (ADR-20).
 
-### 8.2 Schema v4 and migrations
+### 8.2 Schema v6 and migrations
 
-`PRAGMA user_version` tracks the schema (`SCHEMA_VERSION = 4`). `migrateDatabase` applies guarded,
+`PRAGMA user_version` tracks the schema (`SCHEMA_VERSION = 6`). `migrateDatabase` applies guarded,
 idempotent steps in one transaction: v2 adds the project identity columns and backfills uids; v3
 adds observation provenance (`scope`, `agent`, `session_id`, `tags`, `files`); v4's tables are
-created by `schema.sql` with `IF NOT EXISTS`, so older databases gain them on open. The handoffs
-table has its own FTS5 index and triggers.
+created by `schema.sql` with `IF NOT EXISTS`, so older databases gain them on open; v5 rebuilds the
+lexical index; v6 adds nullable `observations.supersedes` and creates
+`idx_observations_topic_status` after the lifecycle columns exist. Existing rows keep their status,
+content and timestamps: active entries remain current and legacy superseded rows keep their
+`superseded_by`, with `supersedes = NULL` until the history view derives it. The handoffs table has
+its own FTS5 index and triggers.
 
 ### 8.3 Handoffs
 
@@ -1354,8 +1460,11 @@ identity, before decisions, so budget truncation protects continuity first.
    with spans, imports, heritage and call sites; Tier B lazily loads `web-tree-sitter` and a WASM
    grammar from `@vscode/tree-sitter-wasm` for Python, Go, Rust, Java, C/C++, C#, Ruby, PHP and Bash,
    extracting definitions, imports and calls from the AST; Tier C runs per-language regex tables when
-   the pack is missing or `MUNINN_TREESITTER=0`. The indexer is async so the WASM parser initialises
-   once and every file reuses it.
+   the pack is missing or `MUNINN_TREESITTER=0`. Configuration formats have their own dependency-free
+   structural Tier C extractors (`graph/structures.ts`): HCL keeps brace/comment/heredoc state,
+   YAML classifies GitHub Actions, Kubernetes, Docker Compose and generic documents by content,
+   Dockerfile joins continuations and Makefile joins rule lines. The indexer is async so the WASM
+   parser initialises once and every file reuses it.
    Every symbol gets a canonical `<file>::<Class.method>` qualified name (duplicates get a line
    suffix); every edge carries confidence.
 4. **Write and resolve** (one transaction): replace the changed file's rows, insert symbol ids,
@@ -1379,6 +1488,13 @@ optional pack still produces a useful graph, and its limits are deliberate rathe
   (`if`, `for`, `return`, common print/definition keywords), and are attributed to the last
   declaration at a shallower indentation. Resolution is name-only: same file first, then a
   project-unique name; duplicates become `ambiguous` and unknown names `unresolved`.
+- Configuration formats use structural parsers instead of the regex table: Terraform/HCL yields
+  `resource`, `data`, `variable`, `output`, `module` and `locals` symbols plus `source` imports and
+  cross-resource references; YAML yields workflow/job/step (`needs`, `uses`), namespaced Kubernetes
+  resources, Compose services (`depends_on`) or generic top-level fields; Dockerfile yields stages
+  and `--from` references; Makefile yields targets, prerequisites and `include` imports. The
+  relations the format declares become edges, but name resolution is still project-wide, so every
+  edge keeps `confidence: "heuristic"` and unresolved targets stay name-only.
 - Work is bounded at 4,000 symbols and 4,000 edges per file, and the scan is deterministic
   (identical bytes produce identical rows).
 - Every fallback edge keeps `confidence: "heuristic"`; consumers must not present it as a verified
@@ -1393,8 +1509,12 @@ section is the contract a contributor implements and tests.
 `muninn_explore` returns Markdown directly (like `muninn_bootstrap`); `muninn_graph` and
 `muninn_code_search` return JSON. `muninn_project` is handled by the server itself because
 `action: "use"` switches the active project and reopens the service, and `action: "index"` refreshes
-the graph. The `initialize` response carries `buildServerInstructions()`, which names the project and
-the four rules before the first prompt.
+the graph. The `initialize` response carries `buildServerInstructions()`, which derives from the same
+`MUNINN_RULES_BULLETS` as the setup rules. It keeps only the surface-specific context: the project
+name/root and the "working directory is not the project → `muninn_project` action `use`" line for the
+normal variant, the DSH session/workspace header for the session-aware variant (chosen when session
+autodetection is enabled), and a project-independent fallback that still carries every shared rule.
+No tool list is duplicated in the server module.
 
 ### 8.6 Diagnostics
 
@@ -1417,8 +1537,9 @@ treated as "no global memory" and never breaks a project brief.
 The primary store is per machine and per user. muninn snapshot writes a deterministic JSONL file at
 <project>/.muninn/memory.jsonl through the existing sync path (atomic temp file, 0600, path-screened),
 and muninn restore merges it back with the existing id-based import. Export and import carry the new
-provenance columns (scope, agent, session_id, tags, files), so a restored global preference keeps its
-scope. Because the file is inside the repository it can be committed and travel with a clone.
+provenance columns (scope, agent, session_id, tags, files) and the version links (`supersedes`,
+`superseded_by`), so a restored chain keeps its current entry and history. Because the file is inside
+the repository it can be committed and travel with a clone.
 
 ### 8.9 Hooks and watch mode
 
@@ -1430,3 +1551,67 @@ a hook mechanism can use it without Muninn knowing that mechanism; MCP initializ
 the default path. muninn index --watch debounces filesystem events (1.2 s quiet window), ignores
 dependency and cache directories, and runs the same incremental indexer, so the graph stays fresh
 while an agent edits.
+
+### 8.10 Versioned memory and timeline
+
+Memory is append-only. A topic key is unique among active observations of one category in a
+project/scope; a duplicate active key is rejected unless the caller explicitly supersedes it. A
+supersession adds a new active row, records the predecessor in `supersedes`, and retires the previous
+row with `superseded_by` and a fresh `updated_at`. Titles, bodies and creation times are never
+rewritten. `listObservations` returns only current rows by default and exposes `is_current`;
+`getObservationHistory` walks both links (and reverse links from legacy rows) to return the complete
+chain oldest first. The CLI exposes the same contract as `muninn memory save`, `muninn memory list`
+and `muninn memory list --history <key>`.
+
+`getTimeline` is a pure derivation: observation and handoff creation events come from `created_at`;
+supersession events come from `updated_at` plus `superseded_by`, for both record types. The event
+carries timestamp, type, scope, summary and origin id, and the query filters by type/scope, orders
+ascending or descending, and is bounded. No timeline table exists, so the feature works on every
+database version that has the underlying records.
+
+## 9. Terminal UI (TUI)
+
+`muninn tui` is a dependency-free, keyboard-driven inspector over the same `MemoryService` the CLI
+and MCP server use. It is split so the interesting logic is testable without a terminal:
+
+1. **`src/tui/model.ts` — pure state and view models.** `TuiState` holds the active screen, project
+   identity (name, root, real Git branch when available), fixed clock, loaded memory/history/timeline
+   data, filters, selections, search, overlay and notice. Selectors (`visibleMemory`,
+   `visibleTimeline`, `historyKeys`, `formatAge`, `formValidation`) are deterministic and perform no
+   IO. Memory filtering (category, scope, incremental query over title/key/content) and timeline
+   filtering/order happen in the model; the runner loads a bounded superset from the service
+   (`listObservations({ scope: "all", limit: 500 })`, `getTimeline({ scope: "all", limit: 500 })`)
+   and does not issue per-keystroke SQL. History is loaded on demand for one key.
+2. **`src/tui/reducer.ts` — pure transitions.** `reduce(state, key)` returns
+   `{ state, effects }`: a fresh state and a serializable list of `refresh`, `loadHistory`, `save`
+   or `quit` effects. The input state is never mutated. Forms emit a `save` effect with the exact
+   `SaveObservationInput`; the runner applies the service result through pure `applySaveSuccess` /
+   `applySaveError` helpers. Duplicate-key and invalid-supersession errors become the status band,
+   not an exception. `parseScriptKeys` translates the `--script` grammar into the same key strings
+   stdin produces (`enter`, `tab`, `esc`, arrows, editing keys, single characters and `type:` payloads).
+3. **`src/tui/render.ts` — pure frames.** `render(state, width, height, theme)` returns exactly
+   `height` lines, each exactly `width` display columns. A small ANSI-aware cell/fit/wrap layer
+   (`src/tui/text.ts`) measures CJK/emoji width conservatively, strips terminal controls with the
+   shared `sanitizeTerminalText`, and truncates with `…` only when content does not fit. Columns are
+   dropped progressively below 110/90/70/60/40 columns; the memory marker (`● current`), selection
+   marker (`>`) and textual `(current)`/`(superseded)` labels remain visible without color. The
+   screens are Memory, History, Timeline and Help, with detail, form and history-prompt overlays
+   rendered as full-content panels under the same header/tabs/footer chrome.
+4. **`src/tui/theme.ts` — color degradation.** `COLORTERM=truecolor|24bit` selects truecolor;
+   otherwise `TERM=*256color` selects 256; otherwise a TTY selects basic ANSI. `NO_COLOR` (any
+   value), `TERM=dumb`, `FORCE_COLOR=0` and non-TTY output select the plain theme, which emits no
+   escape sequences at all. Script mode always renders plain frames.
+5. **`src/tui/app.ts` — IO runner.** Interactive mode owns raw mode, the alternate screen, hidden
+   cursor, stdin parsing and SIGWINCH; a single idempotent `restore()` runs on `q`, Ctrl+C, stdin
+   EOF, SIGTERM, SIGINT and exceptions. `--script` uses the same runner, reducer and renderer but
+   skips raw mode/alt-screen, writes plain frames to stdout and exits 0, so the real process can be
+   spawned in Vitest without a TTY.
+6. **`src/commands/tui.ts` and `src/cli.ts` — wiring.** `muninn tui` builds the service, resolves
+   the project and real branch, passes `--no-color`, and requires a TTY unless `--script`/`--keys`
+   is present.
+
+Script grammar: comma-separated tokens. Named keys are `enter`, `tab`, `shift+tab`, `esc`, `up`,
+`down`, `left`, `right`, `pgup`, `pgdn`, `home`, `end`, `backspace`, `space`, `ctrl+s` and `ctrl+c`;
+single characters are themselves; `type:text` feeds literal characters (with `\n`, `\t` and `\,`
+escapes). The E2E test builds the package, spawns `dist/cli.js`, creates an observation, observes a
+duplicate-key error, supersedes it, opens History and Timeline, and verifies the persisted links.

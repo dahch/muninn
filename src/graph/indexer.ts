@@ -33,7 +33,7 @@ import type {
   IndexSummary,
 } from "./types.js";
 
-export const INDEXER_VERSION = 2;
+export const INDEXER_VERSION = 3;
 
 const SOURCE_EXTENSION_CANDIDATES = [
   "",
@@ -62,10 +62,16 @@ const SOURCE_EXTENSION_CANDIDATES = [
   ".dart",
   ".lua",
   ".sh",
+  ".yml",
+  ".yaml",
+  ".tf",
+  ".tfvars",
+  ".hcl",
+  ".mk",
 ];
 
 /** Module entry file names per ecosystem, tried when a specifier names a folder. */
-const INDEX_BASENAMES = ["index", "__init__", "mod", "main"];
+const INDEX_BASENAMES = ["index", "__init__", "mod", "main", "action"];
 
 function sha(value: string): string {
   return crypto.createHash("sha256").update(value).digest("hex");

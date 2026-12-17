@@ -1,5 +1,5 @@
 -- Muninn Engine Database Schema
--- Version 5 (user_version = 5)
+-- Version 6 (user_version = 6)
 
 -- Projects table
 CREATE TABLE IF NOT EXISTS projects (
@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS observations (
   topic_key TEXT,
   status TEXT CHECK(status IN ('active', 'superseded')) NOT NULL DEFAULT 'active',
   superseded_by TEXT,
+  supersedes TEXT,
   scope TEXT CHECK(scope IN ('project', 'global')) DEFAULT 'project',
   agent TEXT,
   session_id TEXT,

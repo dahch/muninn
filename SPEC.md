@@ -49,13 +49,15 @@ Muninn is a standalone, local-first memory engine for coding agents and develope
 - The service rejects invalid categories, empty titles, and missing or non-string content.
 - Existing projects and observations remain usable.
 
-**REQ-2 — Initialize and safely migrate the database.** The database schema shall be defined both in `src/db/schema.sql` and the `SCHEMA_SQL` fallback in `src/db/client.ts`. New databases shall define `observations.status` as non-null with default `active`, and nullable `observations.superseded_by`. Opening a database shall idempotently add either missing column after checking `PRAGMA table_info(observations)`, without recreating tables or removing data, indexes, or triggers.
+**REQ-2 — Initialize and safely migrate the database.** The database schema shall be defined both in `src/db/schema.sql` and the `SCHEMA_SQL` fallback in `src/db/client.ts`. New databases shall define `observations.status` as non-null with default `active`, nullable `observations.superseded_by`, and nullable `observations.supersedes`. Opening a database shall idempotently add any missing column after checking `PRAGMA table_info(observations)`, without recreating tables or removing data, indexes, or triggers. Existing rows keep their lifecycle state; migration never rewrites an active entry to another status.
 
 **AC-2**
-- A pre-update database opens with every existing row intact; migrated rows have `status = 'active'` and `superseded_by = NULL`.
+- A pre-update database opens with every existing row intact; existing active rows remain current, and existing superseded rows keep their `superseded_by` value.
+- Migrated rows whose database predates `supersedes` receive `supersedes = NULL`; no content, title, timestamp or lifecycle value is rewritten.
 - Reopening a migrated database does not add existing columns again or alter data.
-- A database missing either or both columns receives only the missing columns.
+- A database missing one or more lifecycle columns receives only the missing columns.
 - The on-disk and embedded schema definitions agree on observation columns.
+- The `idx_observations_topic_status` index is created by the migration after the lifecycle columns exist.
 - Existing FTS5 triggers continue to maintain the index on inserts, searches, and updates after migration.
 
 **REQ-3 — Resolve project and database paths safely.** Unless a database path is supplied, Muninn shall resolve a portable project identity (committed marker, then Git remote, then path) and use `$MUNINN_HOME/projects/<uid>/memory.db` (default `~/.muninn`). `MUNINN_LEGACY_STORAGE=1` restores the pre-0.3 `<git-root>/.huginn/muninn.db` / `~/.huginn/muninn.db` layout for migration. The project root and database resolution shall use the same resolved project. Existing path-safety checks shall protect database and JSONL paths.
@@ -67,21 +69,25 @@ Muninn is a standalone, local-first memory engine for coding agents and develope
 - Project-relative protected paths that resolve outside the project root are rejected.
 - Storage and retrieval require no network access.
 
-**REQ-4 — Supersede decisions explicitly.** `saveObservation` shall accept optional `supersedesTopicKey` and `supersedes_topic_key`. When the new observation is a decision, it shall atomically mark active decisions in the same project whose `topic_key` matches as `superseded`, setting their `superseded_by` to the new observation ID. Other categories shall not be superseded by this operation. A key matching no active decisions is not an error.
+**REQ-4 — Append-only versioning with explicit supersession.** `saveObservation` shall accept an optional `supersedes` key (aliases `supersedes_key`, `supersedesTopicKey`, `supersedes_topic_key`). A topic key shall be unique among active observations of the same category, project and scope. A write that reuses an active key without a supersession request shall fail with an actionable error that names `--supersedes <key>` and `--history <key>`. When `supersedes` is supplied, it shall validate that the key has an active entry in the same category/project/scope and fail clearly when the key does not exist or its entries are already superseded. The operation shall atomically mark the active entries with that key as `superseded`, set their `superseded_by` to the new observation ID, store the most recent predecessor ID in the new row's `supersedes`, and leave the new row active. The new entry inherits the key when omitted; a different new key is rejected. Previous titles, bodies and timestamps are never deleted or overwritten.
 
 **AC-4**
-- Only active decisions in the current project with the matching topic key are superseded.
-- Saving the new decision and updating the replaced decisions succeed or roll back together.
-- Replaced decisions have `status = 'superseded'` and `superseded_by` set to the new decision ID.
-- Other projects, other categories, other topic keys, and already-superseded decisions remain unchanged.
-- A nonmatching key still saves the new decision; omitting the key supersedes nothing.
-- A decision never supersedes itself.
+- A duplicate active key without `supersedes` inserts nothing and returns a clear, actionable error.
+- `supersedes` for a missing key or a chain with no active entry fails without writing.
+- A replacement records `supersedes` on the new row and `superseded_by` on the old row; a chain of three or more versions remains fully linked.
+- The old row keeps its title and content; only lifecycle fields and `updated_at` change.
+- Uniqueness and supersession are scoped by category, project and scope, so a decision and a convention may share a key and other projects are untouched.
+- A new entry never supersedes itself, and saving the new entry plus every lifecycle update commits or rolls back together.
+- Legacy databases with multiple active entries for one key can be retired by one explicit supersession; all of them remain in history.
+- `getObservationHistory(key)` returns the chain oldest first with `status`, `is_current`, `supersedes` and `superseded_by`; missing backward links are derived from legacy forward links.
+- Default listings expose only active entries and mark them with `is_current: true`; superseded entries require an explicit history request.
 
-**REQ-5 — Filter superseded observations in retrieval.** `search` and `getContext` shall accept optional `includeSuperseded` and `include_superseded`, defaulting to `false`. By default, their queries exclude superseded observations. When included, results expose `status` and `superseded_by`.
+**REQ-5 — Filter superseded observations in retrieval and mark current entries.** `search` and `getContext` shall accept optional `includeSuperseded` and `include_superseded`, defaulting to `false`. `listObservations` shall return only active entries by default and expose `is_current`. `getObservationHistory` shall return the complete chain for one key. When superseded observations are included, results expose `status`, `superseded_by` and `supersedes`.
 
 **AC-5**
-- Default search and context exclude superseded observations at query time.
+- Default search, context and listing exclude superseded observations at query time.
 - `includeSuperseded: true` includes matching active and superseded observations with lifecycle fields.
+- A default listing marks every returned row as current; a history listing marks only the active row as current.
 - Existing query, category, project, topic, all-project, ranking, and limit behavior remains available.
 - Symbol inspection may return superseded observations linked to a symbol; `getStats` retains its existing output shape.
 
@@ -96,7 +102,7 @@ Muninn is a standalone, local-first memory engine for coding agents and develope
 - Context is ordered by `updated_at DESC, created_at DESC`.
 
 **REQ-7 — Index code as a graph, and preserve symbol inspection and linking.** The code graph shall index files, symbols (with line spans, signatures and kinds) and `imports`, `calls`, `extends`, `implements`, `references` and `contains` edges (test files
-are flagged so affected tests can be reported). TypeScript and JavaScript shall be parsed with the Compiler API; other supported languages shall use optional tree-sitter WASM grammars when installed, falling back to a deterministic heuristic scan otherwise. Edges shall record confidence (`exact`/`heuristic`) and resolution (`resolved`/`ambiguous`/`external`/`unresolved`). Indexing shall be incremental and content-addressed, prune deleted files and dangling edges, and expose bounded graph queries. The legacy `entities` tables, observation-symbol linking and symbol inspection shall remain available.
+are flagged so affected tests can be reported). TypeScript and JavaScript shall be parsed with the Compiler API; other supported languages shall use optional tree-sitter WASM grammars when installed, with dedicated structural extractors for Terraform/HCL, YAML, Dockerfile and Makefile, falling back to a deterministic heuristic scan otherwise. Edges shall record confidence (`exact`/`heuristic`) and resolution (`resolved`/`ambiguous`/`external`/`unresolved`). Indexing shall be incremental and content-addressed, prune deleted files and dangling edges, and expose bounded graph queries. The legacy `entities` tables, observation-symbol linking and symbol inspection shall remain available.
 
 **AC-7**
 - Indexing creates and updates entities and dependency edges and prunes obsolete indexed entities according to existing behavior.
@@ -173,12 +179,18 @@ are flagged so affected tests can be reported). TypeScript and JavaScript shall 
 - A closed parent pipe or stdin EOF shuts the server down cleanly.
 - MCP stdio writes have a 5-second deadline and fail the pending request rather than hanging.
 
-**REQ-16 — Preserve the CLI and contract verifier.** Keep `muninn memory init`, `memory search`, `memory sync`, `memory index`, `memory brief`, `muninn check`, and `muninn mcp run`. Contract verification shall use the TypeScript Compiler API without emitting build artifacts and report structured diagnostics for requested project files.
+**REQ-16 — Preserve the CLI and contract verifier.** Keep `muninn memory init`, `memory search`, `memory sync`, `memory index`, `memory brief`, `muninn check`, and `muninn mcp run`. Contract verification shall use the TypeScript Compiler API without emitting build artifacts and report structured diagnostics for requested project files. Each target shall use the nearest tsconfig that includes it (test files prefer `tsconfig.test.json`/`tsconfig.spec.json`), with an explicit override (`--tsconfig` CLI, `configFile`/`tsconfig` MCP) that always wins. The program shall be built from the selected config roots plus the targets so ambient `.d.ts` declarations are available, while only diagnostics for requested files are reported. Missing `compilerOptions.types` or `node_modules` shall be consolidated into one actionable `environment: true` diagnostic (`valid:false`) instead of an ambient cascade; real contract errors remain per file. Results shall include a summary by code and be capped at 25 returned diagnostics with a `truncated` flag.
 
 **AC-16**
 - Existing commands retain their established options and behavior.
 - `muninn check` reports contract diagnostics and sets a failing exit code when errors are found.
-- Contract verification rejects target files outside the project root and missing files.
+- A monorepo target uses its nearest including tsconfig, and `--tsconfig`/`configFile` overrides that choice.
+- Test targets prefer `tsconfig.test.json`/`tsconfig.spec.json` when those configs include the file.
+- Selecting one target still loads the ambient `.d.ts` files declared by its tsconfig.
+- Unresolved `types` or a missing `node_modules` environment yields exactly one environment diagnostic with an install/`--tsconfig` hint; `errorsCount` stays small even across 40 files.
+- The environment allowlist is exact: TS2688; TS2304/TS2593/TS2580/TS2584/TS2591 for the documented ambient/test/Node/DOM names; and TS2307 for Node builtins or test-runner/type-only modules. Other diagnostics, including a real TS2307 with a healthy `node_modules`, remain contract errors.
+- Results expose `summary` (code to count before truncation) and at most 25 diagnostics; the CLI prints the summary and a `+N more` line when truncated.
+- Contract verification rejects target files or overrides outside the project root and missing files.
 - MCP stdio startup remains silent on stdout and shuts down cleanly when its parent disconnects.
 
 ### Agent setup catalog and command
@@ -234,13 +246,15 @@ Setup shall include `--project <absolute path>` only for configuration files con
 
 ### Agent rules
 
-**REQ-21 — Install usage rules for selected agents.** When one or more agents are selected, setup shall install Muninn rules by default unless `--no-rules` is supplied. Shared files receive a block delimited by `<!-- muninn:rules:start -->` and `<!-- muninn:rules:end -->`; destinations whose catalog entry declares a dedicated rules slot receive a file Muninn owns (`.claude/rules/muninn.md` for Claude Code, `.windsurf/rules/muninn.md` for Devin). The rules shall recommend calling `muninn_bootstrap` once at session start, using `muninn_search`, `muninn_explore` and `muninn_graph` before designing a change, recording settled knowledge with `muninn_save`, calling `muninn_handoff` before finishing, indexing through `muninn_project` when the graph is stale, and using `muninn_verify_contract` before completing code. They shall not mention Huginn.
+**REQ-21 — Install usage rules for selected agents.** When one or more agents are selected, setup shall install Muninn rules by default unless `--no-rules` is supplied. Shared files receive a block delimited by `<!-- muninn:rules:start -->` and `<!-- muninn:rules:end -->`; destinations whose catalog entry declares a dedicated rules slot receive a file Muninn owns (`.claude/rules/muninn.md` for Claude Code, `.windsurf/rules/muninn.md` for Devin). The rules block and the MCP `initialize` instructions shall derive from one shared source and cover every registered tool: bootstrap once per session with DSH workspace selection and fail-open notes; the memory/graph tool map (`muninn_search`, `muninn_context`, `muninn_code_search`, `muninn_explore`, `muninn_graph`, `muninn_inspect_symbol`) before re-reading code; `muninn_save` with valid categories, stable lowercase dot-namespaced `topicKey`, project/global `scope`, provenance and symbol/file links, searching before saving; explicit `supersedes` and append-only history; history inspection with `includeSuperseded`, the CLI and the TUI; `muninn_handoff` before finishing; `muninn_project` indexing and `muninn_stats`; `muninn_verify_contract` with the `environment: true` distinction; and the prohibition on editing the SQLite database or memory JSONL by hand. They shall not mention Huginn.
 
 **AC-21**
 - Installing the same rules twice is idempotent; the second run reports `changed: false`.
 - If a rules file exists, the block is appended or the existing Muninn block is replaced without reordering or modifying the rest of the content.
 - A rules file is created only when it does not exist and a write is required.
 - Multiple selected agents that share a rules file do not cause duplicate Muninn blocks.
+- Every registered MCP tool name appears in the shared rules text.
+- Normal, session-aware and fallback MCP instructions contain the same shared bullets, including explore, graph, code search, contract verification, `supersedes` and `includeSuperseded`, and add only surface-specific context.
 - Without `--agent`, the portable setup does not read or write a rules file.
 - `--no-rules` suppresses rule installation.
 
@@ -260,7 +274,9 @@ Setup shall include `--project <absolute path>` only for configuration files con
 
 **AC-23**
 - MCP diagnostic states include `absent`, `registered`, `legacy`, `conflict`, and `malformed`.
-- Rules diagnostic states include `absent`, `present`, `stale`, and `malformed`.
+- Rules diagnostic states include `absent`, `present`, `outdated`, `stale`, and `malformed`.
+- A managed block or dedicated rules file that exists but differs from the current shared text is `outdated`.
+- `--status` reports `outdated` without modifying the file; normal setup refreshes it in place with a `written` outcome; `--dry-run` reports the planned write and also leaves the file untouched.
 - Status output includes the relevant file path and per-destination MCP and rules results.
 - `--dry-run` and `--status` do not change file content or modification times and do not create files, directories, or temporary files.
 - The portable appears as a report row when applicable.
@@ -284,18 +300,39 @@ Setup shall include `--project <absolute path>` only for configuration files con
 - Exit code `1` means a fatal malformed-file or protected-path error in normal setup, `--dry-run`, or `--status`; an unknown agent ID; or invalid usage, including `--no-portable` without `--agent`.
 - No additional setup exit codes are introduced for the cases in this specification.
 
+**REQ-26 — Derive a chronological timeline without a new table.** `MemoryService.getTimeline` and `muninn timeline` shall derive events from existing observations, handoffs and supersession links: one creation event per record and one supersession event per superseded record that has an `updated_at` and `superseded_by` (or, for observations, the equivalent stored link). Each event shall carry its timestamp, type (`observation`, `handoff` or `supersession`), scope, a bounded summary and the origin record ID. Results shall be deterministic, newest first by default with `--order asc|desc`, filterable by `--type` and `--scope`, bounded by `--limit`, and support `--json`. The timeline shall not create a table or write data.
+
+**AC-26**
+- Observation and handoff creation events use `created_at`; supersession events use `updated_at` and name the replacement ID and title.
+- `--type` accepts `observation`, `handoff`, `supersession` or `all`; `--scope` accepts `project`, `global` or `all`.
+- Handoffs appear only in project scope; global-scope observations come from the cross-project store.
+- Ordering is deterministic, with a stable tie-break when timestamps are equal.
+- `--json` returns only the event array; human output names timestamp, type, scope, summary and origin ID.
+- No timeline table is created, and the query works on a database created before the feature.
+
+**REQ-27 — Provide an interactive, testable memory TUI.** `muninn tui` shall provide a keyboard-driven terminal UI over the same `MemoryService`, with screens for current memory, one key's history and the derived timeline, plus a help view. It shall use no new runtime dependencies; keep the state/model, reducer and frame renderer pure and separately testable; render every frame at exactly the requested width and height with responsible truncation for narrow terminals and wide Unicode; degrade to no color under `NO_COLOR`, `TERM=dumb` or `--no-color`; sanitize terminal control characters; and restore raw mode, the cursor and the alternate screen on `q`, Ctrl+C, exceptions and SIGTERM. Creating or superseding an entry shall reuse `saveObservation` and its duplicate/supersession rules, surfacing service errors in a status band without crashing. `--script`/`--keys` shall run the real runner without a TTY, render plain frames and exit 0.
+
+**AC-27**
+- `Tab`/`Shift+Tab` and `1`..`4` switch Memory, History, Timeline and Help; the footer shows contextual keys.
+- Memory lists only active entries, marks each as current and supports category/scope filters, incremental search, scrolling, details, create and supersede forms.
+- History shows the complete chain oldest first with superseded/current markers and `supersedes`/`superseded_by` links; keys can be changed with `[`/`]`.
+- Timeline shows timestamp, type, scope, summary, origin id and replacement, with type/scope/order filters.
+- Frames are exact-width at 40/80/120 columns and do not overflow below 60 columns; CJK/emoji content stays aligned; plain mode contains no escape sequences.
+- Duplicate-key and invalid-supersession errors appear as notices and the form remains usable.
+- Script mode is covered by a spawned-process E2E and leaves the expected version chain in a temporary database.
+
 ## Domain model
 
 | Entity | Meaning | Key fields |
 |---|---|---|
 | Project | A repository or directory whose memory is isolated | `id`, `name`, `root_path`, sanitized `git_remote` |
-| Observation | A durable project lesson or decision | `id`, `project_id`, `category`, `title`, `content`, `topic_key`, `status`, `superseded_by`, timestamps |
+| Observation | A durable project lesson or decision | `id`, `project_id`, `category`, `title`, `content`, `topic_key`, `status`, `supersedes`, `superseded_by`, timestamps |
 | Entity | An indexed code symbol or file | `id`, `project_id`, `entity_type`, `identifier`, `file_path` |
 | ObservationEntity | Link between an observation and an entity | `observation_id`, `entity_id` |
 | EntityDependency | Directed relationship between code entities | `source_entity_id`, `target_entity_id`, `relation_type` |
 | AgentTarget | A supported agent integration destination | `id`, `label`, format, MCP paths, `rulesFile`, `executable` |
 
-Observation lifecycle is `active` → `superseded`. A superseded observation retains its content and points to the newer observation that replaced it. It is excluded from default search/context, but remains counted, exported, inspectable, and available when explicitly requested.
+Observation lifecycle is `active` → `superseded`. A superseded observation retains its content and points to the newer observation that replaced it through `superseded_by`; the replacement records its direct predecessor in `supersedes`. A topic key is unique among active observations of the same category in a project, so replacing one requires an explicit supersession. Superseded observations are excluded from default search/context/listing, but remain counted, exported, inspectable, shown by `--history <key>`, and available when explicitly requested.
 
 ## Non-functional requirements
 

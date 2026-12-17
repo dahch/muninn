@@ -26,6 +26,8 @@ import { handleDoctorCommand } from "./commands/doctor.js";
 import { handleRestoreCommand, handleSnapshotCommand } from "./commands/snapshot.js";
 import { handleHookCommand } from "./commands/hook.js";
 import { handleHooksCommand } from "./commands/hooks.js";
+import { handleTimelineCommand } from "./commands/timeline.js";
+import { handleTuiCommand } from "./commands/tui.js";
 
 export const VERSION = "0.5.0";
 
@@ -64,6 +66,7 @@ const BOOLEAN_FLAGS = new Set([
   "--no-portable",
   "--no-rules",
   "--list",
+  "--no-color",
 ]);
 
 /**
@@ -110,11 +113,19 @@ export function usage(): string {
 
 Usage:
   muninn memory init [--db <path>] [--project <path>] [--no-marker]
+  muninn memory save --category <cat> --title <t> --content <c>
+        [--key <k>] [--supersedes <k>] [--scope project|global] [--json]
+  muninn memory list [--key <k>] [--category <cat>] [--history <k>]
+        [--scope project|global|all] [--limit <n>] [--json]
   muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>]
   muninn memory sync [--import] [--file <path>] [--project <path>]
   muninn memory index [files...] [--project <path>] [--db <path>]
   muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all] [--db <path>]
   muninn memory handoff [status|--goal <t> --state <s>|--close]
+  muninn timeline [--type observation|handoff|supersession|all]
+        [--scope project|global|all] [--order asc|desc] [--limit <n>] [--json]
+  muninn tui [--project <path>] [--db <path>] [--no-color]
+  muninn tui --script "j,enter,h,q" [--project <path>] [--db <path>]
   muninn seed [--project <path>] [--dry-run] [--json]
   muninn index [--project <path>] [--full] [--watch] [--json] [--max-files <n>] [--no-treesitter]
   muninn graph <relation> <symbol|file> [--depth <n>] [--limit <n>] [--json]
@@ -130,13 +141,16 @@ Usage:
   muninn project rename <name> [--project <path>]
   muninn project forget <uid|path> [--purge --force]
   muninn migrate [--from <db>] [--scan <dir>] [--dry-run] [--json]
-  muninn check [files...] [--project <path>]
+  muninn check [files...] [--project <path>] [--tsconfig <path>]
   muninn mcp run [--db <path>] [--project <path>]
   muninn setup [--list] [--agent <id|all|id,id>] [--project <path>] [--home <path>]
                [--portable|--no-portable] [--no-rules] [--force] [--dry-run] [--status]
 
 Commands:
-  memory   query and manage the persistent codebase memory (init, search, sync, index, brief, handoff)
+  memory   query and manage the persistent codebase memory (init, save, list, search,
+           sync, index, brief, handoff)
+  timeline derive chronological activity from observations, handoffs and supersessions
+  tui      inspect memory, history, timeline and help in an interactive terminal
   seed     bootstrap memory from README, ADRs, manifests and the directory tree
   index    build or refresh the incremental code graph
   graph    query the code graph (search, node, callers, callees, impact, cycles, tests)
@@ -196,6 +210,20 @@ export async function main(argv: string[]): Promise<void> {
       subcommand,
       args as Record<string, string | boolean | undefined>,
       positionals.slice(1),
+    );
+    return;
+  }
+
+  if (command === "timeline") {
+    await handleTimelineCommand(
+      args as Record<string, string | boolean | undefined>
+    );
+    return;
+  }
+
+  if (command === "tui") {
+    await handleTuiCommand(
+      args as Record<string, string | boolean | undefined>
     );
     return;
   }

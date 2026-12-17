@@ -29,6 +29,7 @@ import {
 import {
   LEGACY_RULES_END,
   LEGACY_RULES_START,
+  MUNINN_RULES_BLOCK,
   MUNINN_RULES_END,
   MUNINN_RULES_START,
   getRulesTargetStatus,
@@ -2009,6 +2010,75 @@ describe("marked agent rules setup (Iteration 4)", () => {
     expect(next.startsWith(original)).toBe(true);
     expect(next).not.toContain("old managed text");
     expect(occurrences(next, MUNINN_RULES_START)).toBe(1);
+  });
+
+  it("reports an outdated marked block without writing, refreshes it, and is then present", async () => {
+    const rulesPath = path.join(project, ".cursorrules");
+    const prefix = "# Project\n\nKeep me.\n\n";
+    const outdated =
+      `${prefix}${MUNINN_RULES_START}\n## Muninn project memory\n\n` +
+      `- old rule\n${MUNINN_RULES_END}\n`;
+    fs.writeFileSync(rulesPath, outdated);
+
+    const status = getRulesTargetStatus({
+      path: rulesPath,
+      agents: ["cursor"],
+      projectPath: project,
+    });
+    expect(status.state).toBe("outdated");
+    expect(fs.readFileSync(rulesPath, "utf8")).toBe(outdated);
+
+    await handleSetupCommand({
+      "--home": home,
+      "--project": project,
+      "--agent": "cursor",
+      "--components": "rules",
+      "--status": true,
+    });
+    expect(process.exitCode).toBe(0);
+    expect(loggedText()).toContain("State:   outdated");
+    expect(loggedText()).toContain("run setup without --status to refresh");
+    expect(fs.readFileSync(rulesPath, "utf8")).toBe(outdated);
+
+    logSpy.mockClear();
+    errorSpy.mockClear();
+    await handleSetupCommand({
+      "--home": home,
+      "--project": project,
+      "--agent": "cursor",
+      "--components": "rules",
+      "--dry-run": true,
+    });
+    expect(process.exitCode).toBe(0);
+    expect(loggedText()).toContain("Outcome: written");
+    expect(loggedText()).toContain("Dry run: no files were written");
+    expect(fs.readFileSync(rulesPath, "utf8")).toBe(outdated);
+
+    logSpy.mockClear();
+    errorSpy.mockClear();
+    await handleSetupCommand({
+      "--home": home,
+      "--project": project,
+      "--agent": "cursor",
+      "--components": "rules",
+    });
+    expect(process.exitCode).toBe(0);
+    expect(loggedText()).toContain("Outcome: written");
+    const refreshed = fs.readFileSync(rulesPath, "utf8");
+    expect(refreshed.startsWith(prefix)).toBe(true);
+    expect(refreshed).toContain(MUNINN_RULES_BLOCK);
+    expect(refreshed).not.toContain("- old rule");
+
+    logSpy.mockClear();
+    await handleSetupCommand({
+      "--home": home,
+      "--project": project,
+      "--agent": "cursor",
+      "--components": "rules",
+    });
+    expect(process.exitCode).toBe(0);
+    expect(loggedText()).toContain("Outcome: present");
+    expect(fs.readFileSync(rulesPath, "utf8")).toBe(refreshed);
   });
 
   it("deduplicates a shared rules file for multiple selected agents", async () => {

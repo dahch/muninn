@@ -1,5 +1,70 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Structural Tier C for configuration languages.** Terraform/HCL, YAML, Dockerfile/Containerfile
+  and Makefile are now part of the code graph without new dependencies. Terraform resources, data
+  sources, variables, outputs, modules and locals keep their `source` and reference edges; YAML is
+  classified by content into GitHub Actions (workflow, jobs, relevant steps, `needs` and `uses`),
+  Kubernetes (namespaced resources), Docker Compose (services and `depends_on`) or generic
+  top-level fields; Docker build stages keep `COPY --from` links; Make targets keep their
+  prerequisites and `include` directives. Every extracted edge stays labelled `heuristic`, and
+  `INDEXER_VERSION` moves to 3 so existing graphs re-index once.
+- **Append-only versioned memory.** Observations now form explicit version chains. Writing a second
+  active entry for the same topic key (within the same category and project/scope) is rejected until
+  the caller supplies `supersedes` (CLI `--supersedes <key>`, MCP `supersedes`). A supersession keeps
+  the previous row intact as `superseded`, records `superseded_by` on it and `supersedes` on the new
+  active row, and validates that the key has an active entry. `muninn memory save` and
+  `muninn memory list` expose the write/read surface; default listings return only current entries
+  and label them `(current)`, while `memory list --history <key>` renders the whole chain oldest
+  first with both links. Schema v6 adds `observations.supersedes` and
+  `idx_observations_topic_status`; existing rows keep their state and active entries stay current.
+- **Derived timeline.** `muninn timeline` and `MemoryService.getTimeline` build a chronological feed
+  from observations, handoffs and supersession links (`updated_at` + `superseded_by`), with
+  `--type`, `--scope`, `--order`, `--limit` and `--json`. It creates no table and works on existing
+  databases.
+- **Interactive memory TUI.** `muninn tui` inspects current memory, one key's full history and the
+  derived timeline in the terminal, with Memory, History, Timeline and Help screens, incremental
+  search, category/scope filters, detail panels, create/supersede forms, contextual footers and a
+  legend for the append-only model. The state model, reducer, frame renderer and color theme are
+  pure and dependency-free; the runner owns raw mode, the alternate screen, SIGWINCH and guaranteed
+  restoration on quit, Ctrl+C, exceptions and SIGTERM. Color degrades from truecolor to 256 to basic
+  ANSI to no color (`NO_COLOR`, `TERM=dumb`, `--no-color`), and wide/CJK text keeps exact frame
+  alignment. `--script`/`--keys` runs the real runner without a TTY, renders plain frames and exits
+  0, which powers the spawned-process end-to-end tests.
+
+### Fixed
+
+- **Contract verification no longer turns missing ambient types into hundreds of code errors.**
+  `muninn check` and `muninn_verify_contract` now select the nearest tsconfig that actually includes
+  each target (test files prefer `tsconfig.test.json`/`tsconfig.spec.json`), accept an explicit
+  `--tsconfig` / `configFile` / `tsconfig` override, and build the program from that config's roots
+  plus the targets so ambient `.d.ts` declarations are present. Unresolved `compilerOptions.types`
+  and a missing `node_modules` are consolidated into one actionable `environment: true` diagnostic
+  (still `valid: false`) instead of repeating TS2593/TS2304/TS2688/TS2307 for every file. Real
+  contract errors, including a genuine TS2307 with a healthy `node_modules`, remain errors. Results
+  add a `summary` by code and cap returned diagnostics at 25 with a `truncated` flag; the CLI prints
+  the summary and a `+N more` line instead of tens of kilobytes.
+- **Agent rules now explain the whole Muninn workflow and refresh themselves.** The rules block
+  installed by `muninn setup` and the MCP `initialize` instructions derive from one shared source
+  (`src/agent-rules.ts`) instead of drifting lists. They cover all thirteen tools with when to use
+  them, stable lowercase dot-namespaced `topicKey` conventions, project/global `scope`, provenance,
+  explicit `supersedes`, append-only history with `includeSuperseded`, handoff, graph freshness,
+  contract verification with `environment: true`, and the prohibition on editing SQLite/JSONL by hand.
+  A managed block or dedicated file that no longer matches the current rules is reported as
+  `outdated`; `--status` and `doctor` report it without writing, normal setup refreshes it in place,
+  `--dry-run` touches nothing, and a second run is byte-for-byte `present`.
+
+### Changed
+
+- **A duplicate active topic key no longer succeeds silently.** Saving another entry with a key that
+  already has an active row in the same category and project fails with an actionable error naming
+  `--supersedes <key>` and `--history <key>`. Superseding a missing or already-superseded key also
+  fails instead of being ignored. Existing databases with legacy duplicate active rows keep working
+  and can retire them with one explicit supersession; every row remains in history.
+
 ## 0.5.0
 
 Muninn 0.5.0 (2026-11-27) is about **finding the memory you already have** and **trusting the graph you query**.

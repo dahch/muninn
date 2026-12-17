@@ -703,7 +703,9 @@ describe("Muninn MemoryService & Persistence Engine", () => {
 
     it("gracefully handles database errors during FTS search and returns empty array", () => {
       const origPrepare = db.prepare.bind(db);
-      const prepareSpy = vi.spyOn(db, "prepare").mockImplementationOnce((sql: string) => {
+      // Target the FTS statement rather than the first prepare call: the service
+      // also checks the observation columns for legacy read compatibility.
+      const prepareSpy = vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
         if (typeof sql === "string" && sql.includes("observations_fts")) {
           return {
             all: () => {
@@ -712,7 +714,7 @@ describe("Muninn MemoryService & Persistence Engine", () => {
           } as any;
         }
         return origPrepare(sql);
-      });
+      }) as any);
 
       try {
         const results = service.search({ query: "architecture" });
@@ -724,17 +726,21 @@ describe("Muninn MemoryService & Persistence Engine", () => {
 
     it("throws and logs unexpected database fatal errors (disk I/O, database corruption)", () => {
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const origPrepare = db.prepare.bind(db);
 
       // Test SQLITE_CORRUPT
       const corruptErr = new Error("database disk image is malformed");
       (corruptErr as any).code = "SQLITE_CORRUPT";
-      const corruptSpy = vi.spyOn(db, "prepare").mockImplementationOnce(() => {
-        return {
-          all: () => {
-            throw corruptErr;
-          },
-        } as any;
-      });
+      const corruptSpy = vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
+        if (typeof sql === "string" && sql.includes("observations_fts")) {
+          return {
+            all: () => {
+              throw corruptErr;
+            },
+          } as any;
+        }
+        return origPrepare(sql);
+      }) as any);
 
       try {
         expect(() => service.search({ query: "architecture" })).toThrow(/malformed/);
@@ -749,13 +755,16 @@ describe("Muninn MemoryService & Persistence Engine", () => {
       // Test SQLITE_IOERR
       const ioErr = new Error("disk I/O error");
       (ioErr as any).code = "SQLITE_IOERR_SHORT_READ";
-      const ioSpy = vi.spyOn(db, "prepare").mockImplementationOnce(() => {
-        return {
-          all: () => {
-            throw ioErr;
-          },
-        } as any;
-      });
+      const ioSpy = vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
+        if (typeof sql === "string" && sql.includes("observations_fts")) {
+          return {
+            all: () => {
+              throw ioErr;
+            },
+          } as any;
+        }
+        return origPrepare(sql);
+      }) as any);
 
       try {
         expect(() => service.search({ query: "architecture" })).toThrow(/disk I\/O/);
@@ -817,8 +826,12 @@ describe("Muninn MemoryService & Persistence Engine", () => {
         category: "decision",
         title: "Second Decision",
         content: "Decided on deployment",
-        topicKey: "tech",
+        topicKey: "deploy",
       });
+      // Legacy rows could share a key; the read path must still filter them.
+      db.prepare("UPDATE observations SET topic_key = 'tech' WHERE id = ?").run(
+        obs3.id
+      );
 
       db.prepare(
         "UPDATE observations SET updated_at = '2026-01-01 00:00:01', created_at = '2026-01-01 00:00:01' WHERE id = ?"
@@ -1789,6 +1802,7 @@ describe("Decision supersession and lifecycle-aware retrieval (REQ-4 / REQ-5)", 
       status: "superseded",
       superseded_by: newDecision.id,
     });
+    expect(newDecision.supersedes).toBe(oldDecision.id);
 
     // The new decision must never supersede itself, even when its own topic key
     // matches the replacement key.
@@ -1847,10 +1861,12 @@ describe("Decision supersession and lifecycle-aware retrieval (REQ-4 / REQ-5)", 
       category: "decision",
       title: "Already superseded decision",
       content: "Already superseded",
-      topicKey: "shared-key",
+      topicKey: "legacy-key",
     });
+    // Simulate a legacy row that was already superseded before the append-only
+    // invariant existed.
     db.prepare(
-      "UPDATE observations SET status = 'superseded', superseded_by = 'earlier-id' WHERE id = ?"
+      "UPDATE observations SET status = 'superseded', superseded_by = 'earlier-id', topic_key = 'shared-key' WHERE id = ?"
     ).run(alreadySuperseded.id);
 
     const replacement = service.saveObservation({
@@ -1889,40 +1905,69 @@ describe("Decision supersession and lifecycle-aware retrieval (REQ-4 / REQ-5)", 
     });
   });
 
-  it("does not fail for an unmatched key and does not supersede when the option is omitted", () => {
+  it("rejects unmatched keys, already-superseded keys and duplicates without supersedes", () => {
     const existing = service.saveObservation({
       category: "decision",
-      title: "Existing unmatched decision",
+      title: "Existing decision",
       content: "Existing",
       topicKey: "existing-key",
     });
 
-    const newDecision = service.saveObservation({
+    expect(() =>
+      service.saveObservation({
+        category: "decision",
+        title: "No match decision",
+        content: "No match",
+        supersedes: "missing-key",
+      })
+    ).toThrow(/no active decision with that key/i);
+
+    expect(() =>
+      service.saveObservation({
+        category: "decision",
+        title: "Duplicate decision",
+        content: "Duplicate",
+        topicKey: "existing-key",
+      })
+    ).toThrow(/already exists.*--supersedes existing-key.*--history existing-key/is);
+
+    const replacement = service.saveObservation({
       category: "decision",
-      title: "No match decision",
-      content: "No match",
-      topicKey: "new-key",
-      supersedesTopicKey: "missing-key",
+      title: "Replacement decision",
+      content: "Replacement",
+      supersedes: "existing-key",
     });
-    const noKeyDecision = service.saveObservation({
+    expect(replacement.supersedes).toBe(existing.id);
+    expect(replacement.topic_key).toBe("existing-key");
+
+    // A key with no active entry cannot be superseded.
+    const dead = service.saveObservation({
       category: "decision",
-      title: "No supersedes option",
-      content: "No option",
-      topicKey: "existing-key",
+      title: "Dead key decision",
+      content: "Dead",
+      topicKey: "dead-key",
     });
+    db.prepare(
+      "UPDATE observations SET status = 'superseded', superseded_by = NULL WHERE id = ?"
+    ).run(dead.id);
+    expect(() =>
+      service.saveObservation({
+        category: "decision",
+        title: "Revive dead key",
+        content: "Revive",
+        supersedes: "dead-key",
+      })
+    ).toThrow(/already superseded/i);
 
     const rows = db
-      .prepare<[], { id: string; status: string; superseded_by: string | null }>(
-        "SELECT id, status, superseded_by FROM observations"
+      .prepare<[], { id: string; status: string }>(
+        "SELECT id, status FROM observations ORDER BY id"
       )
       .all();
-    expect(rows.find((r) => r.id === existing.id)).toEqual({
-      id: existing.id,
-      status: "active",
-      superseded_by: null,
-    });
-    expect(rows.find((r) => r.id === newDecision.id)?.status).toBe("active");
-    expect(rows.find((r) => r.id === noKeyDecision.id)?.status).toBe("active");
+    expect(rows).toHaveLength(3);
+    expect(rows.find((row) => row.id === existing.id)?.status).toBe("superseded");
+    expect(rows.find((row) => row.id === replacement.id)?.status).toBe("active");
+    expect(rows.find((row) => row.id === dead.id)?.status).toBe("superseded");
   });
 
   it("rolls back the new decision if the supersession update fails", () => {

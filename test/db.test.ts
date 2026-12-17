@@ -13,6 +13,7 @@ import {
   loadSchemaSql,
   sanitizeGitRemote,
   SCHEMA_SQL,
+  SCHEMA_VERSION,
   type Project,
   type Observation,
   type Entity,
@@ -1329,6 +1330,145 @@ describe("Observation lifecycle schema migration (REQ-2 / AC-2)", () => {
       expect(row?.superseded_by).toBeNull();
     } finally {
       db.close();
+    }
+  });
+
+  it("adds supersedes and the key index to a v5 database without changing lifecycle state", () => {
+    const dbPath = tempDbPath("v5-supersedes");
+    const legacy = new Database(dbPath);
+    try {
+      legacy.exec(`
+        CREATE TABLE projects (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          root_path TEXT NOT NULL UNIQUE,
+          created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE observations (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          category TEXT NOT NULL,
+          title TEXT NOT NULL,
+          content TEXT NOT NULL,
+          topic_key TEXT,
+          status TEXT NOT NULL DEFAULT 'active',
+          superseded_by TEXT,
+          scope TEXT DEFAULT 'project',
+          agent TEXT,
+          session_id TEXT,
+          tags TEXT,
+          files TEXT,
+          created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+          updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX idx_observations_project_updated
+          ON observations(project_id, updated_at DESC, created_at DESC);
+      `);
+      legacy
+        .prepare("INSERT INTO projects (id, name, root_path) VALUES (?, ?, ?)")
+        .run("project-v5", "v5", "/tmp/v5-project");
+      const insert = legacy.prepare(
+        `INSERT INTO observations
+           (id, project_id, category, title, content, topic_key, status, superseded_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      insert.run(
+        "obs-active",
+        "project-v5",
+        "decision",
+        "Active v5 decision",
+        "Current content.",
+        "v5-key",
+        "active",
+        null
+      );
+      insert.run(
+        "obs-old",
+        "project-v5",
+        "decision",
+        "Old v5 decision",
+        "Historical content.",
+        "v5-key",
+        "superseded",
+        "obs-active"
+      );
+      legacy.pragma("user_version = 5");
+    } finally {
+      legacy.close();
+    }
+
+    const db = getDatabase(dbPath);
+    try {
+      const columns = db
+        .prepare<[], { name: string }>("PRAGMA table_info(observations)")
+        .all()
+        .map((column) => column.name);
+      expect(columns).toContain("supersedes");
+
+      const indexes = db
+        .prepare<[], { name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'index'"
+        )
+        .all()
+        .map((row) => row.name);
+      expect(indexes).toContain("idx_observations_topic_status");
+      expect(db.pragma("user_version", { simple: true })).toBe(SCHEMA_VERSION);
+
+      const active = db
+        .prepare<[string], Observation>(
+          `SELECT id, project_id, category, title, content, topic_key, status,
+                  superseded_by, supersedes, created_at, updated_at
+           FROM observations WHERE id = ?`
+        )
+        .get("obs-active");
+      expect(active).toMatchObject({
+        status: "active",
+        superseded_by: null,
+        supersedes: null,
+      });
+
+      const old = db
+        .prepare<[string], Observation>(
+          `SELECT id, project_id, category, title, content, topic_key, status,
+                  superseded_by, supersedes, created_at, updated_at
+           FROM observations WHERE id = ?`
+        )
+        .get("obs-old");
+      expect(old).toMatchObject({
+        status: "superseded",
+        superseded_by: "obs-active",
+        supersedes: null,
+        title: "Old v5 decision",
+        content: "Historical content.",
+      });
+    } finally {
+      db.close();
+    }
+
+    // Reopening is a no-op: one column, same rows, same version.
+    const reopened = getDatabase(dbPath);
+    try {
+      const columns = reopened
+        .prepare<[], { name: string }>("PRAGMA table_info(observations)")
+        .all()
+        .map((column) => column.name);
+      expect(columns.filter((name) => name === "supersedes")).toHaveLength(1);
+      expect(reopened.pragma("user_version", { simple: true })).toBe(
+        SCHEMA_VERSION
+      );
+      expect(
+        reopened
+          .prepare<[string], { status: string; superseded_by: string | null; supersedes: string | null }>(
+            "SELECT status, superseded_by, supersedes FROM observations WHERE id = ?"
+          )
+          .get("obs-old")
+      ).toEqual({
+        status: "superseded",
+        superseded_by: "obs-active",
+        supersedes: null,
+      });
+    } finally {
+      reopened.close();
     }
   });
 });

@@ -65,9 +65,11 @@ In the agent, ask for something concrete:
 
 > Use SQLite with WAL for the counters and remember why.
 
-The agent calls `muninn_save` with category `decision` and a topic key such as `storage`; saving
-another decision with the same topic key supersedes the old one atomically. The rules block that
-`setup` installed is what tells the agent to save here instead of losing the reasoning in chat.
+The agent calls `muninn_save` with category `decision` and a topic key such as `storage`. A second
+active decision with the same key is rejected; the agent records a replacement with
+`supersedes: "storage"`, which retires the old decision but keeps it intact in history. The rules
+block that `setup` installed is what tells the agent to save here instead of losing the reasoning
+in chat.
 
 ### 4. Close the session (1 min)
 
@@ -125,14 +127,16 @@ tree-sitter pack sit on top of the same store and never change this contract.
   the top of a bounded session brief (8k chars by default), so a new agent starts where the last
   one stopped without reading the repository.
 - **A graph you can trust.** Derived, incremental and content-addressed. TypeScript/JavaScript use
-  the Compiler API; ten more languages use optional tree-sitter WASM grammars and a deterministic
-  heuristic fallback covers everything else, so no project is a blank graph. Every edge carries
+  the Compiler API; ten more languages use optional tree-sitter WASM grammars, dedicated structural
+  parsers cover Terraform/HCL, YAML (GitHub Actions, Kubernetes, Docker Compose), Dockerfile and
+  Makefile, and a deterministic heuristic fallback covers everything else, so no project is a blank
+  graph. Every edge carries
   confidence and resolution. Freshness is reported, not assumed: the brief, `muninn_project status`
   and `muninn doctor` say when the graph is stale, and the MCP server refreshes it incrementally
   (debounced, bounded, `MUNINN_AUTO_INDEX=0` to disable) before answering graph questions.
-- **One engine, three surfaces.** The library, the CLI and the MCP server share `MemoryService`,
-  the same storage rules and the same output contracts; thirteen MCP tools cover memory, graph,
-  handoff and contract verification.
+- **One engine, four surfaces.** The library, the CLI, the MCP server and the interactive TUI share
+  `MemoryService`, the same storage rules and the same output contracts; thirteen MCP tools cover
+  memory, graph, handoff and contract verification.
 - **Agent-agnostic activation.** `initialize` instructions, per-agent rules files (a marked block in
   shared files, a dedicated file where the agent supports one), opt-in hooks and `muninn doctor`
   explain and fix why an agent is not seeing the memory, without assuming any one agent's format.
@@ -143,9 +147,15 @@ tree-sitter pack sit on top of the same store and never change this contract.
   `architecture` — searchable with SQLite **FTS5 + BM25** ranking. Queries run in tiers (exact
   conjunction, prefix `OR`, trigram substring) and results are compact by default: identity, rank
   and a short excerpt, with `detail: "full"` for whole bodies.
-- **Decision supersession** — saving a decision with `supersedesTopicKey` atomically marks the
-  project's active decisions with that topic key as `superseded`, linking each to its replacement.
-  Search and context hide superseded observations by default; pass `includeSuperseded` to see them.
+- **Append-only versioned memory** — a topic key identifies a chain. A new entry that reuses an
+  active key is rejected unless it explicitly supersedes the previous one (`supersedes` /
+  `--supersedes <key>`); the old row stays intact as `superseded` with `superseded_by` and
+  `supersedes` links. `muninn memory list` shows only current entries, marked `(current)`;
+  `--history <key>` shows the whole chain. Search and context hide superseded observations by
+  default; pass `includeSuperseded` to see them.
+- **Derived timeline** — `muninn timeline` projects observations, handoffs and supersession events
+  chronologically from the records that already exist. It creates no table and supports `--type`,
+  `--scope`, `--order`, `--limit` and `--json`.
 - **Read-only session brief** — the library, MCP `muninn_bootstrap` tool, and
   `muninn memory brief` render the same deterministic Markdown view of project identity, active
   decisions, recent activity, path-selected indexed symbols, related graph neighbors, and counts.
@@ -157,7 +167,8 @@ tree-sitter pack sit on top of the same store and never change this contract.
   `muninn_graph tests <file>` reports the tests affected by a change. TypeScript and
   JavaScript are parsed with the Compiler API; other languages use optional tree-sitter WASM
   grammars (Python, Go, Rust, Java, C, C++, C#, Ruby, PHP, Bash) when `web-tree-sitter` and
-  `@vscode/tree-sitter-wasm` are installed, and a deterministic heuristic scan otherwise — so no
+  `@vscode/tree-sitter-wasm` are installed, Terraform/HCL, YAML, Dockerfile and Makefile use
+  dependency-free structural parsers, and a deterministic heuristic scan covers the rest — so no
   project is a blank graph and the index never requires the optional pack. Indexing is incremental
   and content-addressed.
 - **Graph-aware recovery** — `MemoryService.neighbors` traverses stored dependency edges in both
@@ -169,7 +180,11 @@ tree-sitter pack sit on top of the same store and never change this contract.
   `muninn_context`, `muninn_link_symbol`, `muninn_inspect_symbol`, `muninn_stats`,
   `muninn_verify_contract`.
 - **Contract verification** — the same TypeScript execution-contract check as a CLI command
-  (`muninn check`) and as the `muninn_verify_contract` MCP tool.
+  (`muninn check`) and as the `muninn_verify_contract` MCP tool. Each target uses its nearest
+  including tsconfig (test files prefer `tsconfig.test.json`/`tsconfig.spec.json`), or an explicit
+  `--tsconfig`/`configFile` override. Ambient `.d.ts` files stay visible; missing type libraries are
+  reported as one actionable environment error instead of hundreds of ambient errors, while real
+  contract errors still fail. Results carry a code summary and at most 25 diagnostics.
 - **JSONL sync** — export/import the whole memory as portable line-delimited JSON.
 - **Agent setup** — `muninn setup` lists the supported agent catalog and installs a `muninn` MCP
   entry into standard `mcpServers`, OpenCode `mcp`, and Codex TOML configurations, plus the
@@ -211,11 +226,17 @@ node dist/cli.js memory init --project .
 
 ```sh
 muninn memory init   [--db <path>] [--project <path>] [--no-marker]
+muninn memory save   --category <cat> --title <t> --content <c>
+                     [--key <k>] [--supersedes <k>] [--scope project|global] [--json]
+muninn memory list   [--key <k>] [--category <cat>] [--history <k>]
+                     [--scope project|global|all] [--limit <n>] [--json]
 muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>]
 muninn memory sync   [--import] [--file <path>] [--project <path>]
 muninn memory index  [files...] [--project <path>] [--db <path>]
 muninn memory brief  [--project <path>] [--paths a,b] [--budget <n>] [--db <path>]
 muninn memory handoff [status|--goal <t> --state <s>|--close]
+muninn timeline      [--type observation|handoff|supersession|all]
+                     [--scope project|global|all] [--order asc|desc] [--limit <n>] [--json]
 
 muninn seed [--project <path>] [--dry-run] [--json]
 muninn index [--project <path>] [--full] [--watch] [--json] [--max-files <n>] [--exclude a,b] [--no-treesitter]
@@ -236,7 +257,7 @@ muninn project forget <uid|path> [--purge --force]
 muninn migrate [--from <db>] [--scan <dir>] [--dry-run] [--json]
 muninn doctor [--project <path>] [--json]
 
-muninn check [files...] [--project <path>]
+muninn check [files...] [--project <path>] [--tsconfig <path>]
 
 muninn mcp run [--db <path>] [--project <path>]
 
@@ -252,6 +273,14 @@ graph lives next to it. `--db` overrides the file; `:memory:` is accepted for te
 `MUNINN_LEGACY_STORAGE=1` restores the pre-0.3 `.huginn` layout, and `muninn migrate` moves old
 databases into the portable store without touching them.
 
+`muninn memory save` appends a new entry. `--supersedes <key>` retires the active entry with that
+key and keeps it in history; the new entry inherits the key when `--key` is omitted. Writing a
+second active entry with the same key without the flag fails with an error that names
+`--supersedes <key>` and `--history <key>`. `muninn memory list` prints only current entries with a
+visible `(current)` marker; `--history <key>` prints the complete chain oldest first, with
+`supersedes` and `superseded_by` links. `muninn timeline` derives a chronological feed from
+observations, handoffs and supersession links; it writes nothing and has no table of its own.
+
 `muninn memory brief` is read-only. `--paths` accepts up to 20 comma-separated files or directories
 (relative to the project root, or absolute inside it) and selects only indexed symbols. `--budget`
 limits the complete Markdown output to a positive integer no greater than 20,000 characters; the
@@ -259,6 +288,54 @@ default is 8,000. Briefs expand dependency neighbors by default; `getSessionBrie
 false })` and MCP `expandGraph` / `expand_graph` disable that section. If the selected symbols have no
 stored dependencies, the section is omitted and a note explains why. A missing, inaccessible, or
 corrupt database yields an empty brief with an explanatory note instead of being created or repaired.
+
+## TUI
+
+`muninn tui` opens a minimal, keyboard-driven inspector for current memory, one key's version
+history and the derived timeline. It uses the same `MemoryService` as every other surface, writes
+nothing except when you save a form, and degrades to plain text with `NO_COLOR`, `TERM=dumb` or
+`--no-color`.
+
+```text
+MUNINN  my-app  (feat/tui)                                          4/4 active
+[1 Memory]  2 History   3 Timeline   4 Help
+> ● current  [decision]   auth@project    Auth is a port                       2h
+  ● current  [convention] style@global    Prefer small modules                 1d
+● 4 active · 2 shown · category:all scope:project
+j/k move · Enter details · / search · n new · s supersede · h history · ? help · q quit
+```
+
+The initial frame is intentionally a working surface, not a dashboard: the selected row is marked
+with `>`, every active row carries `● current`, and the footer always shows the keys that apply to
+the current screen.
+
+| Context | Keys |
+|---|---|
+| Global | `Tab` / `Shift+Tab` or `1`..`4` switch screens; `r` refresh; `?` help; `q` or `Ctrl+C` quit |
+| Memory | `j`/`k` or arrows move; `PgUp`/`PgDn`, `g`/`G`; `/` incremental search; `c` category; `o` scope; `Enter` details; `n` new observation; `s` supersede the selected key; `h` history |
+| History | `j`/`k` move; `[`/`]` change key; `Enter` details; `h` type a key |
+| Timeline | `j`/`k` move; `t` type filter; `o` scope filter; `a` toggle newest/oldest |
+| Forms | `Tab`/`Shift+Tab` fields; `←`/`→` category; `Enter` newline in content; `Ctrl+S` save; `Esc` cancel |
+| Detail/Help | `j`/`k` scroll; `Esc` (or `?` for help) close |
+
+The `n` form writes a new observation with the regular duplicate-key rules; a rejected key shows
+the service error in the status band and keeps the form open. `s` opens a replacement form with the
+key, category and scope prefilled. The previous entry is never deleted: it becomes `superseded`,
+stays in History with `supersedes` / `superseded_by` links, and appears as a supersession event in
+Timeline.
+
+### Script mode (no TTY)
+
+`--script` runs the real runner against the selected database, renders plain frames to stdout and
+exits `0`, which makes the TUI testable in CI and over SSH without a terminal:
+
+```sh
+muninn tui --script "n,type:Audit entry,tab,type:audit-key,tab,type:First body.,ctrl+s,h,enter,3,q"
+```
+
+Comma-separated tokens are named keys (`enter`, `tab`, `esc`, `up`, `down`, `left`, `right`, `pgup`,
+`pgdn`, `home`, `end`, `backspace`, `ctrl+s`, `ctrl+c`) or single characters. `type:text` types
+literal text; `\n` and `\t` insert a newline/tab and `\,` keeps a comma inside the payload.
 
 ## MCP
 
@@ -288,10 +365,11 @@ marked usage rules unless `--no-rules` is given, and includes the portable file 
 is given; `--project` supplies the absolute project path used by project-contained configuration files
 and rules. Codex TOML merging is supported with safe atomic writes and read-only diagnostics.
 
-The `muninn_save` tool accepts `supersedesTopicKey` / `supersedes_topic_key`, and
-`muninn_search` / `muninn_context` accept `includeSuperseded` / `include_superseded`. Existing
-calls keep working: replacement is opt-in and retrieval excludes superseded observations by
-default.
+The `muninn_save` tool accepts `supersedes` / `supersedes_key` for append-only replacement and
+keeps the older `supersedesTopicKey` / `supersedes_topic_key` aliases. A duplicate active key
+without `supersedes` is rejected. `muninn_search` / `muninn_context` accept `includeSuperseded` /
+`include_superseded`; retrieval excludes superseded observations by default and compact results
+carry `status` plus the `supersedes`/`superseded_by` links.
 
 `muninn_bootstrap` optionally accepts `paths` (at most 20), `budgetChars` / `budget_chars`
 (default 8,000, maximum 20,000), and `expandGraph` / `expand_graph` (default `true`, disabling the
@@ -356,24 +434,37 @@ Selected agents receive the same guidance in the form their catalog entry declar
 `<!-- muninn:rules:start -->` and `<!-- muninn:rules:end -->`; destinations with a native rules slot
 get a dedicated file Muninn owns end to end — `.claude/rules/muninn.md` for Claude Code (v2.1.211+,
 with `CLAUDE.md` as the documented fallback for older versions) and
-`.windsurf/rules/muninn.md` for Devin. The rules recommend `muninn_bootstrap` at session start (it carries the active
-decisions and the last handoff), `muninn_search` / `muninn_explore` / `muninn_graph` before designing a
-change, `muninn_save` for anything settled, `muninn_handoff` before finishing, `muninn_project` with
-action `index` when the graph is stale, and `muninn_verify_contract` before completing code.
+`.windsurf/rules/muninn.md` for Devin. The rules are built from one shared source
+(`src/agent-rules.ts`) and cover all thirteen MCP tools and the memory conventions: bootstrap once per
+session (including DSH workspace selection, `muninn_project` action `use`, and fail-open notes); the tool
+map (`muninn_search`, `muninn_context`, `muninn_code_search`, `muninn_explore`, `muninn_graph`,
+`muninn_inspect_symbol`) before re-reading code; `muninn_save` with valid categories, stable lowercase
+dot-namespaced `topicKey` values such as `style.modules`, project-scoped by default with `global` only
+for cross-project preferences, optional `symbols`/`files` and `agent`/`sessionId`, and
+`muninn_link_symbol` for one concrete symbol; explicit supersession with `supersedes: "<key>"` (the old
+entry stays in history with `superseded_by` and is never deleted); history via
+`includeSuperseded: true`, `muninn memory history <key>`, `muninn timeline` or the TUI;
+`muninn_handoff` before finishing; `muninn_project` action `index` and `muninn_stats` for graph
+freshness; `muninn_verify_contract` with the `environment: true` distinction (install dependencies or
+pass a tsconfig, never `@ts-ignore`); and the rule that the SQLite database and memory JSONL are never
+edited by hand.
 Setup appends the block to an existing rules file, creates the file only when a write is needed, and
-replaces only its own marked block on later runs. Agents that share a rules file (for example the
-various `AGENTS.md` destinations) receive one deduplicated block. Without `--agent`, rules are neither
-read nor written; `--no-rules` suppresses them for an explicit selection.
+replaces only its own marked block on later runs. A managed block or dedicated file whose text differs
+from the current shared rules is `outdated`: `--status` reports it without writing, normal setup
+refreshes it in place, and `--dry-run` reports the planned write without touching the file. Current
+rules are byte-for-byte idempotent. Agents that share a rules file (for example the various `AGENTS.md`
+destinations) receive one deduplicated block. Without `--agent`, rules are neither read nor written;
+`--no-rules` suppresses them for an explicit selection.
 
 A prior `<!-- huginn:muninn-rules:start -->` block is reported as `stale` and left byte-identical
 without `--force`; with `--force` it is replaced while surrounding prose is preserved. Unmatched,
 duplicate, unterminated, crossed, or nested managed/legacy markers are fatal and leave the file
 untouched. Rules paths use the same containment and symlink checks as MCP configuration, and writes
-preserve existing permissions or use `0o600` for new files. Status reports `absent`, `present`, `stale`,
-or `malformed` per rules file and identifies the selected agents that share it; normal setup and dry-run
-report `written`, `present`, `stale`, or `failed`. A selected agent binary missing from `PATH` produces
-a nonfatal `not installed` warning and does not change the exit code. Targets with no meaningful local
-executable (`cursor`, `devin`) are not probed and never warn.
+preserve existing permissions or use `0o600` for new files. Status reports `absent`, `present`,
+`outdated`, `stale`, or `malformed` per rules file and identifies the selected agents that share it;
+normal setup and dry-run report `written`, `present`, `stale`, or `failed`. A selected agent binary
+missing from `PATH` produces a nonfatal `not installed` warning and does not change the exit code.
+Targets with no meaningful local executable (`cursor`, `devin`) are not probed and never warn.
 
 ## Portable memory, handoffs and the code graph
 
@@ -413,7 +504,8 @@ and the agent selects one with `muninn_project { action: "use" }`. Create the DS
 project root to make the binding fully automatic.
 
 **Activation.** The MCP `initialize` response carries project-aware instructions, and
-`muninn setup` installs rules that ask for `muninn_bootstrap`, `muninn_save` and `muninn_handoff`.
+`muninn setup` installs the same shared rules block (all thirteen tools, memory conventions,
+supersession/history and the handoff workflow); both derive from `src/agent-rules.ts`.
 Agents that support hooks can run `muninn hook session-start` (prints the brief),
 `muninn hook session-end` (writes the handoff from git state) and `muninn hook after-edit` (refreshes
 the code graph); the contract is a command, so no per-agent format is assumed. `muninn hooks install
@@ -442,6 +534,11 @@ The graph never hides its fidelity: every symbol records its line span and every
 
 In practice:
 
+- **Configuration formats are structural, not regex guesses.** Terraform/HCL blocks, YAML
+  classification (GitHub Actions, Kubernetes, Docker Compose), Dockerfile stages and Makefile
+  targets are parsed by dedicated dependency-free extractors. They recover the relations the format
+  declares (`source`, `needs`, `uses`, `depends_on`, `COPY --from`, prerequisites), but every edge
+  is still `heuristic`: name resolution is project-wide, not a Terraform or YAML evaluator.
 - **Symbols and imports** are dependable for straightforward module/class code. A Python file
   with `class CounterService`, three `def`s and `from app.store import CounterStore` yields the
   class, the functions and one resolved import; `.config` stays `external` when no file matches.
@@ -504,16 +601,19 @@ memory.saveObservation({
   symbols: ["src/auth/port.ts"],
 });
 
-// Replaces earlier active decisions with the same topic key in this project.
+// Appends a replacement and retires the previous active entry for this key.
+// The old row keeps its title and body; it only gains status and links.
 memory.saveObservation({
   category: "decision",
   title: "Auth is a middleware boundary",
   content: "Tokens are validated in middleware before any handler runs.",
-  topicKey: "auth-boundary",
-  supersedesTopicKey: "auth-boundary",
+  supersedes: "auth-boundary",
 });
 
-// Superseded decisions are hidden unless explicitly requested.
+// The complete version chain, oldest first, including supersession links.
+const chain = memory.getObservationHistory("auth-boundary");
+
+// Superseded decisions are hidden from search unless explicitly requested.
 const history = memory.search({
   query: "token validation",
   includeSuperseded: true,

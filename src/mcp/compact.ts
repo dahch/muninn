@@ -30,6 +30,7 @@ export interface CompactObservation {
   updated_at: string;
   snippet: string;
   topic_key?: string;
+  supersedes?: string;
   superseded_by?: string;
   entities?: CompactEntityRef[];
 }
@@ -58,6 +59,7 @@ export function compactObservation(
     snippet: makeSnippet(observation.content, terms, maxChars),
   };
   if (observation.topic_key) compact.topic_key = observation.topic_key;
+  if (observation.supersedes) compact.supersedes = observation.supersedes;
   if (observation.superseded_by) compact.superseded_by = observation.superseded_by;
   const entities = entityRefs(observation);
   if (entities.length > 0) compact.entities = entities;

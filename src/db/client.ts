@@ -52,6 +52,9 @@ export interface Observation {
   content: string;
   topic_key: string | null;
   status: ObservationStatus;
+  /** The observation this row replaced, when it was created by explicit supersession. */
+  supersedes?: string | null;
+  /** The observation that replaced this row, when it is no longer current. */
   superseded_by: string | null;
   /** `project` (default) or `global` for cross-project preferences. */
   scope?: string | null;
@@ -122,7 +125,7 @@ export interface EnsureProjectOptions {
 }
 
 export const SCHEMA_SQL = `-- Muninn Engine Database Schema
--- Version 5 (user_version = 5)
+-- Version 6 (user_version = 6)
 
 -- Projects table
 CREATE TABLE IF NOT EXISTS projects (
@@ -152,6 +155,7 @@ CREATE TABLE IF NOT EXISTS observations (
   topic_key TEXT,
   status TEXT CHECK(status IN ('active', 'superseded')) NOT NULL DEFAULT 'active',
   superseded_by TEXT,
+  supersedes TEXT,
   scope TEXT CHECK(scope IN ('project', 'global')) DEFAULT 'project',
   agent TEXT,
   session_id TEXT,
@@ -578,7 +582,7 @@ export function getDatabase(dbPath?: string, startDir?: string): Database.Databa
 }
 
 /** Current schema version tracked in `PRAGMA user_version`. */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 function tableColumns(db: Database.Database, table: string): Set<string> {
   const rows = db
@@ -719,6 +723,16 @@ export function migrateDatabase(db: Database.Database): number {
         "INSERT INTO observations_trigram(observations_trigram) VALUES('rebuild')"
       );
     }
+
+    // v5 → v6: append-only supersession. Existing rows keep their status; the
+    // new column only records the predecessor of a row created by an explicit
+    // supersession, so no backfill is required and legacy rows stay current.
+    if (!tableColumns(db, "observations").has("supersedes")) {
+      db.exec("ALTER TABLE observations ADD COLUMN supersedes TEXT");
+    }
+    db.exec(
+      "CREATE INDEX IF NOT EXISTS idx_observations_topic_status ON observations(project_id, category, topic_key, status)"
+    );
 
     if (!tableColumns(db, "code_symbols").has("search_tokens")) {
       db.exec("ALTER TABLE code_symbols ADD COLUMN search_tokens TEXT DEFAULT ''");

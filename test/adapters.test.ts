@@ -68,15 +68,27 @@ describe("dedicated rules strategy", () => {
 
   it("refreshes a Muninn-owned file whose content drifted", () => {
     fs.mkdirSync(path.dirname(rulesPath), { recursive: true });
-    fs.writeFileSync(rulesPath, "# Muninn project memory\n\nold rules\n");
-    expect(
-      getRulesTargetStatus({
-        path: rulesPath,
-        agents: ["claude"],
-        projectPath: project,
-        strategy: "dedicated",
-      }).state
-    ).toBe("stale");
+    const drifted = "# Muninn project memory\n\nold rules\n";
+    fs.writeFileSync(rulesPath, drifted);
+    const status = getRulesTargetStatus({
+      path: rulesPath,
+      agents: ["claude"],
+      projectPath: project,
+      strategy: "dedicated",
+    });
+    expect(status.state).toBe("outdated");
+    expect(fs.readFileSync(rulesPath, "utf8")).toBe(drifted);
+
+    const dryRun = setupRulesTarget({
+      path: rulesPath,
+      agents: ["claude"],
+      projectPath: project,
+      strategy: "dedicated",
+      dryRun: true,
+    });
+    expect(dryRun.outcome).toBe("written");
+    expect(dryRun.changed).toBe(true);
+    expect(fs.readFileSync(rulesPath, "utf8")).toBe(drifted);
 
     const report = setupRulesTarget({
       path: rulesPath,

@@ -30,6 +30,10 @@ import {
   type ObservationCategory,
   type SymbolInput,
 } from "../service/index.js";
+import {
+  buildFallbackServerInstructions,
+  buildServerInstructionsFromRules,
+} from "../agent-rules.js";
 import { verifyTypeScriptContracts } from "../contracts/compiler.js";
 import {
   memoryDbPath,
@@ -127,18 +131,32 @@ export const MuninnSaveSchema = z.object({
     .max(256, "Topic key cannot exceed 256 characters")
     .nullish()
     .describe("Optional clustering key to group related observations (e.g. auth, db)"),
+  supersedes: z
+    .string()
+    .trim()
+    .max(256, "Supersedes key cannot exceed 256 characters")
+    .nullish()
+    .describe(
+      "Optional active key this new entry replaces; the old entry stays in history as superseded"
+    ),
+  supersedes_key: z
+    .string()
+    .trim()
+    .max(256, "Supersedes key cannot exceed 256 characters")
+    .nullish()
+    .describe("Optional active key this new entry replaces (snake_case)"),
   supersedesTopicKey: z
     .string()
     .trim()
     .max(256, "Supersedes topic key cannot exceed 256 characters")
     .nullish()
-    .describe("Optional topic key whose active decisions this new decision replaces"),
+    .describe("Backwards-compatible alias of supersedes"),
   supersedes_topic_key: z
     .string()
     .trim()
     .max(256, "Supersedes topic key cannot exceed 256 characters")
     .nullish()
-    .describe("Optional topic key whose active decisions this new decision replaces (snake_case)"),
+    .describe("Backwards-compatible alias of supersedes (snake_case)"),
   symbols: z
     .array(z.union([z.string().trim().min(1), SymbolSchema]))
     .max(500, "Symbols array cannot exceed 500 items")
@@ -627,6 +645,26 @@ export const MuninnVerifyContractSchema = z.object({
     .trim()
     .nullish()
     .describe("Optional project root directory (snake_case)"),
+  configFile: z
+    .string()
+    .trim()
+    .max(4096)
+    .nullish()
+    .describe(
+      "Optional explicit tsconfig path (relative to the project root or absolute inside it)"
+    ),
+  tsconfig: z
+    .string()
+    .trim()
+    .max(4096)
+    .nullish()
+    .describe("Alias of configFile"),
+  config_file: z
+    .string()
+    .trim()
+    .max(4096)
+    .nullish()
+    .describe("Alias of configFile (snake_case)"),
 });
 
 export type MuninnVerifyContractInput = z.infer<
@@ -665,7 +703,7 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
   muninn_save: {
     name: "muninn_save",
     description:
-      "Save a decision, convention, discovery, bugfix or architecture note.",
+      "Save a decision, convention, discovery, bugfix or architecture note; supersede an active key without deleting its history.",
     schema: MuninnSaveSchema,
     handler: (service, input) => service.saveObservation(input),
   },
@@ -954,7 +992,9 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
         }
         targetRoot = resolved;
       }
-      return verifyTypeScriptContracts(targetRoot, input.files ?? undefined);
+      return verifyTypeScriptContracts(targetRoot, input.files ?? undefined, {
+        configFile: input.configFile ?? input.tsconfig ?? null,
+      });
     },
   },
 };
@@ -1106,6 +1146,24 @@ export function normalizeArgs(
     normalized.projectRoot === undefined
   ) {
     normalized.projectRoot = normalized.project_root;
+  }
+  if (
+    normalized.tsconfig !== undefined &&
+    normalized.configFile === undefined
+  ) {
+    normalized.configFile = normalized.tsconfig;
+  }
+  if (
+    normalized.config_file !== undefined &&
+    normalized.configFile === undefined
+  ) {
+    normalized.configFile = normalized.config_file;
+  }
+  if (
+    normalized.supersedes_key !== undefined &&
+    normalized.supersedes === undefined
+  ) {
+    normalized.supersedes = normalized.supersedes_key;
   }
   if (
     normalized.supersedes_topic_key !== undefined &&
@@ -1322,30 +1380,22 @@ export function buildServerInstructions(
   sessionAware = false
 ): string {
   if (sessionAware) {
-    return [
-      "Muninn is the persistent memory for this DSH session. The session's working directory is resolved when you call muninn_bootstrap.",
-      "Rules:",
-      "1. Call muninn_bootstrap once at the start. If the session folder is a workspace with several projects, it lists them: choose the one you are working on with muninn_project action=\"use\" and the project path, then call muninn_bootstrap again.",
-      "2. Before designing a change, use muninn_search, muninn_explore or muninn_graph instead of re-reading the repository.",
-      "3. When the session settles a decision, convention, constraint, discovery or bugfix, save it with muninn_save. Use topicKey for anything a later decision could replace.",
-      "4. Before finishing, call muninn_handoff with the goal, the current state, the next steps and any open questions.",
-    ].join("\n");
+    return buildServerInstructionsFromRules(
+      "Muninn is the persistent memory for this DSH session. The session's working directory is resolved when you call `muninn_bootstrap`."
+    );
   }
   try {
     const context = resolveProjectContext({
       explicitRoot: projectRoot ?? process.cwd(),
     });
-    return [
+    return buildServerInstructionsFromRules(
       `Muninn is the persistent memory for the project "${context.name}" at ${context.rootPath}.`,
-      "Rules:",
-      "1. Call muninn_bootstrap once at the start of a session; it returns the project brief, including where the last session stopped.",
-      "2. Before designing a change, use muninn_search or muninn_inspect_symbol instead of re-reading the repository.",
-      "3. When the session settles a decision, convention, constraint, discovery or bugfix, save it with muninn_save. Use topicKey for anything a later decision could replace.",
-      "4. Before finishing, call muninn_handoff with the goal, the current state, the next steps and any open questions.",
-      'If the working directory is not the project, call muninn_project with action "use" and the project path first.',
-    ].join("\n");
+      [
+        "If the working directory is not the project, call `muninn_project` action `use` with the project path first.",
+      ]
+    );
   } catch {
-    return "Muninn holds persistent project memory. Call muninn_bootstrap at the start of a session, save settled knowledge with muninn_save, and call muninn_handoff before finishing.";
+    return buildFallbackServerInstructions();
   }
 }
 
