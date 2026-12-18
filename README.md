@@ -22,6 +22,43 @@ database server, no embedding API, no network call.*
 It used to live inside [Huginn](https://github.com/dahch/huginn); it is now an independent
 package with no dependency on the orchestrator.
 
+## Scope: core, integrations and extras
+
+### Core
+
+- **Append-only memory with history and `supersedes`** — observations keep complete version chains;
+  a replacement retires the active entry and preserves the old one.
+- **MCP server** — thirteen tools covering memory, graph, handoff, project state and (as an optional
+  extra) contract verification.
+- **CLI** — `muninn memory`, `muninn index`, `muninn graph`, `muninn end-session`, `muninn project`
+  and `muninn doctor`.
+- **Session brief and handoff** — `muninn_bootstrap` and `muninn_handoff` carry the open thread
+  between sessions.
+- **Code graph connected to memory** — `muninn_explore` returns relevant source, callers, callees
+  and related decisions from the same store.
+- **Agent setup** — `muninn setup` installs the MCP entry and the rules block.
+
+### Integrations
+
+- **Agent support** through the setup catalog and registry (`src/setup/registry.ts`).
+- **Hooks** only where the agent supports them; today that is Claude Code, and hooks are opt-in
+  (`muninn hooks install`).
+- **JSONL sync** — `muninn memory sync` and the repository snapshot/restore commands.
+- **Migration from Huginn** — `muninn migrate`, legacy rules-block replacement and `HUGINN_*`
+  environment fallbacks.
+- **Portable identity by uid** — `.muninn/project.json` keeps memory attached across moves, clones
+  and machines.
+
+### Optional surfaces
+
+These are useful extras, but dispensable: the core works with MCP + CLI.
+
+- **`muninn check`** (and the `muninn_verify_contract` MCP tool) — TypeScript contract verification.
+- **The TUI (`muninn tui`)** — terminal auditing and inspection of memory, history and timeline.
+- **The optional tree-sitter pack** (`web-tree-sitter` + `@vscode/tree-sitter-wasm`) — AST-precise
+  extraction for languages beyond TypeScript/JavaScript; without it the deterministic heuristic
+  engine runs.
+
 ## Quick Start in 5 minutes
 
 **Goal:** make Cursor — or any MCP-capable agent — remember an architecture decision between
@@ -65,11 +102,11 @@ In the agent, ask for something concrete:
 
 > Use SQLite with WAL for the counters and remember why.
 
-The agent calls `muninn_save` with category `decision` and a topic key such as `storage`. A second
-active decision with the same key is rejected; the agent records a replacement with
-`supersedes: "storage"`, which retires the old decision but keeps it intact in history. The rules
-block that `setup` installed is what tells the agent to save here instead of losing the reasoning
-in chat.
+The agent calls `muninn_save` with category `decision` and a topic key such as `storage.wal`. A
+second active decision with the same key is rejected; the agent records a replacement with
+`supersedes: "storage.wal"`, which retires the old decision but keeps it intact in history. The
+rules block that `setup` installed is what tells the agent to save here instead of losing the
+reasoning in chat.
 
 ### 4. Close the session (1 min)
 
@@ -105,7 +142,7 @@ cannot hide the point where the work stopped:
 
 ## Active Decisions
 
-### Topic: storage
+### Topic: storage.wal
 - **Use SQLite with WAL for counters** `[decision]`
   ...
 ```
@@ -134,12 +171,32 @@ tree-sitter pack sit on top of the same store and never change this contract.
   confidence and resolution. Freshness is reported, not assumed: the brief, `muninn_project status`
   and `muninn doctor` say when the graph is stale, and the MCP server refreshes it incrementally
   (debounced, bounded, `MUNINN_AUTO_INDEX=0` to disable) before answering graph questions.
-- **One engine, four surfaces.** The library, the CLI, the MCP server and the interactive TUI share
-  `MemoryService`, the same storage rules and the same output contracts; thirteen MCP tools cover
-  memory, graph, handoff and contract verification.
+- **One engine, shared contracts.** The library, the CLI and the MCP server share `MemoryService`,
+  the same storage rules and the same output contracts; thirteen MCP tools cover memory, graph,
+  handoff and (as an optional extra) contract verification. The interactive TUI is an optional
+  inspector over the same service.
 - **Agent-agnostic activation.** `initialize` instructions, per-agent rules files (a marked block in
   shared files, a dedicated file where the agent supports one), opt-in hooks and `muninn doctor`
   explain and fix why an agent is not seeing the memory, without assuming any one agent's format.
+
+## Honest limitations
+
+- **Search is lexical and symbolic, not semantic.** Retrieval uses SQLite FTS5/BM25 with prefix and
+  trigram fallbacks, plus symbol-name matching for the code graph. There are no embeddings, so
+  paraphrases, synonyms and conceptually related wording can have lower recall than a vector index.
+- **Graph edges state their confidence.** Every edge is `exact` or `heuristic`. In languages parsed
+  by the heuristic fallback, `calls` edges are a recall-oriented hint rather than a verified call
+  graph; see [How precise is each extraction tier?](#how-precise-is-each-extraction-tier) for what
+  each engine extracts and how to add the tree-sitter pack.
+- **The rules block is an instruction, not a guarantee.** The rules ask the agent to call
+  `muninn_bootstrap`, memory tools and graph tools, but an agent can ignore them on short tasks and
+  never call MCP. Hooks mitigate this only where the agent supports them — today Claude Code — and
+  they are opt-in (`muninn hooks install`).
+- **Storage is local to your machine.** The database lives in `$MUNINN_HOME` (default `~/.muninn`).
+  There is no built-in sync between machines and no shared team server; portable memory travels as
+  JSONL (`muninn memory sync`, `muninn snapshot` / `muninn restore`) or by copying the database.
+- **Not a vector store.** "Semantic" is not used as a product descriptor: the memory is
+  deterministic and inspectable, not a vector index with similarity search.
 
 ## Overview
 
@@ -179,8 +236,8 @@ tree-sitter pack sit on top of the same store and never change this contract.
   `muninn_code_search`, `muninn_handoff`, `muninn_project`, `muninn_save`, `muninn_search`,
   `muninn_context`, `muninn_link_symbol`, `muninn_inspect_symbol`, `muninn_stats`,
   `muninn_verify_contract`.
-- **Contract verification** — the same TypeScript execution-contract check as a CLI command
-  (`muninn check`) and as the `muninn_verify_contract` MCP tool. Each target uses its nearest
+- **Contract verification (optional)** — the same TypeScript execution-contract check as a CLI
+  command (`muninn check`) and as the `muninn_verify_contract` MCP tool. Each target uses its nearest
   including tsconfig (test files prefer `tsconfig.test.json`/`tsconfig.spec.json`), or an explicit
   `--tsconfig`/`configFile` override. Ambient `.d.ts` files stay visible; missing type libraries are
   reported as one actionable environment error instead of hundreds of ambient errors, while real
@@ -289,7 +346,7 @@ false })` and MCP `expandGraph` / `expand_graph` disable that section. If the se
 stored dependencies, the section is omitted and a note explains why. A missing, inaccessible, or
 corrupt database yields an empty brief with an explanatory note instead of being created or repaired.
 
-## TUI
+## TUI (optional)
 
 `muninn tui` opens a minimal, keyboard-driven inspector for current memory, one key's version
 history and the derived timeline. It uses the same `MemoryService` as every other surface, writes
@@ -299,8 +356,8 @@ nothing except when you save a form, and degrades to plain text with `NO_COLOR`,
 ```text
 MUNINN  my-app  (feat/tui)                                          4/4 active
 [1 Memory]  2 History   3 Timeline   4 Help
-> ● current  [decision]   auth@project    Auth is a port                       2h
-  ● current  [convention] style@global    Prefer small modules                 1d
+> ● current  [decision]   auth.port@project      Auth is a port                 2h
+  ● current  [convention] style.modules@global  Prefer small modules           1d
 ● 4 active · 2 shown · category:all scope:project
 j/k move · Enter details · / search · n new · s supersede · h history · ? help · q quit
 ```
@@ -406,6 +463,29 @@ writing (install `dsh-mcp` in the profile, then add Muninn from its MCP UI). Pat
 `HUGINN_AGENT_<ID>_MCP_PATH` is accepted as an equivalent fallback. `MUNINN_OPENCODE_CONFIG_DIR`
 overrides the OpenCode config directory (`HUGINN_OPENCODE_CONFIG_DIR` is the fallback). Project-contained
 config files get `--project <absolute path>`; shared user-level and portable files never pin a project.
+
+The registry has 14 agents. Beyond each destination's MCP config format, the extra support level
+depends on two catalog fields: whether the agent declares a rules file and whether it has a hook
+installer. Every agent except DSH receives rules (most via a marked block in `AGENTS.md`;
+Claude Code and Devin get a dedicated file), and hooks exist only for Claude Code, installed
+separately as an opt-in (`muninn hooks install --agent claude`).
+
+| Agent | Rules | Hooks |
+|---|---|---|
+| `cursor` | yes — marked block in `.cursorrules` | no |
+| `claude` | yes — dedicated `.claude/rules/muninn.md` | yes |
+| `opencode` | yes — marked block in `AGENTS.md` | no |
+| `devin` | yes — dedicated `.windsurf/rules/muninn.md` | no |
+| `qwen` | yes — marked block in `QWEN.md` | no |
+| `codex` | yes — marked block in `AGENTS.md` | no |
+| `agy` | yes — marked block in `AGENTS.md` | no |
+| `kimi` | yes — marked block in `AGENTS.md` | no |
+| `pi` | yes — marked block in `AGENTS.md` | no |
+| `commandcode` | yes — marked block in `AGENTS.md` | no |
+| `omp` | yes — marked block in `AGENTS.md` | no |
+| `mcode` | yes — marked block in `AGENTS.md` | no |
+| `mimo` | yes — marked block in `AGENTS.md` | no |
+| `dsh` | no — manual MCP setup | no |
 
 Standard entries are `{ "command": "muninn", "args": ["mcp", "run"] }` under `mcpServers.muninn`.
 OpenCode uses `{ "type": "local", "command": ["muninn", "mcp", "run"], "enabled": true }` under
@@ -597,7 +677,7 @@ memory.saveObservation({
   category: "decision",
   title: "Auth is a port",
   content: "Tokens are validated behind an AuthPort so the transport can change.",
-  topicKey: "auth-boundary",
+  topicKey: "auth.boundary",
   symbols: ["src/auth/port.ts"],
 });
 
@@ -607,11 +687,11 @@ memory.saveObservation({
   category: "decision",
   title: "Auth is a middleware boundary",
   content: "Tokens are validated in middleware before any handler runs.",
-  supersedes: "auth-boundary",
+  supersedes: "auth.boundary",
 });
 
 // The complete version chain, oldest first, including supersession links.
-const chain = memory.getObservationHistory("auth-boundary");
+const chain = memory.getObservationHistory("auth.boundary");
 
 // Superseded decisions are hidden from search unless explicitly requested.
 const history = memory.search({
