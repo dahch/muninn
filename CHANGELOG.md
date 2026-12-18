@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed
+
+- **README repositioned around scope, optional surfaces and limitations.** It now opens with a
+  scope section separating core features from integrations and optional surfaces (`muninn check`,
+  the TUI and the optional tree-sitter pack), adds an "Honest limitations" section (lexical search,
+  heuristic edges, advisory rules, local-only storage), documents the 14-agent registry with
+  per-agent rules and hooks support, and uses lowercase dot-namespaced topic keys in all examples.
+
 ## 0.6.0
 
 Muninn 0.6.0 (2026-12-17) turns the graph and the memory into a versioned, inspectable record.
