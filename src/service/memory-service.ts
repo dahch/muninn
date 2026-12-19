@@ -288,6 +288,8 @@ export interface MemoryServiceOptions {
   db?: Database.Database;
   dbPath?: string;
   projectRoot?: string;
+  /** Environment used for portable storage paths (defaults to `process.env`). */
+  env?: NodeJS.ProcessEnv;
 }
 
 export const DEFAULT_SESSION_BRIEF_BUDGET = 8_000;
@@ -1939,13 +1941,17 @@ export class MemoryService implements IMemoryService {
   private readonly _currentProject: Project;
   private readonly isDbOwned: boolean;
   private readonly _context: ProjectContext;
+  private readonly _env: NodeJS.ProcessEnv;
 
   constructor(options?: MemoryServiceOptions) {
+    const env = options?.env ?? process.env;
+    this._env = env;
     // Resolve identity first: a `--project src/auth` is normalised to the real
     // project root, so a subdirectory can never become a second project.
     this._context = resolveProjectContext({
       startDir: options?.projectRoot ?? process.cwd(),
       explicitRoot: options?.projectRoot,
+      env,
     });
 
     if (options?.db) {
@@ -1955,7 +1961,7 @@ export class MemoryService implements IMemoryService {
       // ONE root for both (ADR-49): the database file and the project record are
       // resolved from the same context, so `--project X` can never label a row in
       // another project's database.
-      this._db = getDatabase(options?.dbPath, this._context.rootPath);
+      this._db = getDatabase(options?.dbPath, this._context.rootPath, env);
       this.isDbOwned = true;
     }
 
@@ -1976,7 +1982,7 @@ export class MemoryService implements IMemoryService {
           rootPath: this._currentProject.root_path,
           uid: this._currentProject.uid ?? this._context.uid,
         },
-        process.env
+        env
       );
     } catch (err) {
       if (this.isDbOwned && this._db?.open) {
@@ -1998,7 +2004,7 @@ export class MemoryService implements IMemoryService {
   private isGlobalProject(): boolean {
     return (
       path.resolve(this._currentProject.root_path) ===
-      path.resolve(globalMemoryDir())
+      path.resolve(globalMemoryDir(this._env))
     );
   }
 
@@ -2009,7 +2015,7 @@ export class MemoryService implements IMemoryService {
   private readGlobalObservations(limit: number, query?: string, category?: string | null): Observation[] {
     let db: Database.Database | null = null;
     try {
-      db = getReadOnlyDatabase(globalMemoryDbPath());
+      db = getReadOnlyDatabase(globalMemoryDbPath(this._env));
     } catch {
       return [];
     }
@@ -2069,7 +2075,7 @@ export class MemoryService implements IMemoryService {
    * not a Git repository can snapshot its memory too.
    */
   public memoryExportPath(): string {
-    return memoryJsonlPath(this.projectUid);
+    return memoryJsonlPath(this.projectUid, this._env);
   }
 
   /**
@@ -2104,8 +2110,9 @@ export class MemoryService implements IMemoryService {
     const requestedScope = input.scope ?? "project";
     if (requestedScope === "global" && !this.isGlobalProject()) {
       const global = new MemoryService({
-        dbPath: globalMemoryDbPath(),
-        projectRoot: globalMemoryDir(),
+        dbPath: globalMemoryDbPath(this._env),
+        projectRoot: globalMemoryDir(this._env),
+        env: this._env,
       });
       try {
         return global.saveObservation({ ...input, scope: "global" });
@@ -2886,7 +2893,7 @@ export class MemoryService implements IMemoryService {
   /** Opens the cross-project store read-only; missing/corrupt means no rows. */
   private openGlobalReadOnly(): Database.Database | null {
     try {
-      return getReadOnlyDatabase(globalMemoryDbPath());
+      return getReadOnlyDatabase(globalMemoryDbPath(this._env));
     } catch {
       return null;
     }
