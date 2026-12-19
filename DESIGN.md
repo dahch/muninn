@@ -849,7 +849,7 @@ flowchart TD
     - Installs a `process.stdout` `'error'` handler that logs the EPIPE to `stderr` and turns it into a clean shutdown instead of an unhandled crash mid-response, a no-op `process.stderr` `'error'` handler, and a `server.onerror` logger for protocol failures.
     - On termination, safely shuts down `MemoryService` and closes `MuninnServer` in a `finally` block before exiting.
 
-#### 7. `muninn setup [--list] [--agent <id|all|id,id>] [--project <path>] [--home <path>] [--portable|--no-portable] [--no-rules] [--force] [--dry-run] [--status]`
+#### 7. `muninn setup [--list] [--agent <id|all|id,id>] [--project <path>] [--home <path>] [--portable|--no-portable] [--no-rules] [--force] [--dry-run] [--status] [--init]`
 
 - **Purpose**: List, install, or diagnose Muninn's portable configuration, the JSON-format
   destinations, the Codex TOML destination, and per-agent rules in the 14-destination catalog:
@@ -875,6 +875,11 @@ flowchart TD
   - `--status` inspects the selected agents, or all agents without a selection, plus the portable by
     default. It continues after per-target errors, reports every state/path, and exits 1 if any
     destination is malformed or protected. It never writes or creates directories/temporaries.
+  - `--init` initializes project memory before any MCP/rules write through the shared
+    `initializeProjectMemory` path used by `memory init`: default `MUNINN_HOME` (or `--home`), the
+    project registry entry and the `.muninn/project.json` marker for a real project directory.
+    Existing memory and markers are preserved, and `--dry-run --init` reports the intended
+    initialization without creating files.
   - Normal/dry-run execution calls `setupJsonTarget` or `setupTomlTarget` per config file, then
     `setupRulesTarget` once per unique resolved rules path, then `setupPortable` for the portable row.
     It stops at the first fatal file error while retaining earlier writes. `--dry-run` reports the same

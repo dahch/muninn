@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **One-command onboarding with `muninn setup --init`.** The new boolean flag initializes the
+  project memory (database, registry entry and `.muninn/project.json` marker) before writing MCP
+  configuration or rules, reusing the same initialization path as `muninn memory init`. It is
+  idempotent when memory already exists, respects `--home`, and `--dry-run` reports the intended
+  initialization without writing the database or marker. Without `--init`, `muninn setup` behaves
+  as before.
+
 ### Changed
 
 - **README repositioned around scope, optional surfaces and limitations.** It now opens with a

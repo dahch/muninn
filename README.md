@@ -66,37 +66,28 @@ sessions, and start the next session knowing the exact next step.
 
 **You need:** Node.js 20+ (or Bun) and a project. The examples call it `my-app`; use yours.
 
-### 1. Install and create the project identity (1 min)
+### 1. Install and initialize in one command (1 min)
 
 ```sh
 npm install -g @dahch/muninn
 cd ~/code/my-app
-muninn memory init --project .
+muninn setup --agent cursor --project . --init
 ```
 
-```text
-✔ Muninn memory database initialized
-  Database: ~/.muninn/projects/p-1f3c9a7e0b2d4c6a8e0f/memory.db
-  Project:  my-app (/home/you/code/my-app)
-  UID:      p-1f3c9a7e0b2d4c6a8e0f
-  Marker:   /home/you/code/my-app/.muninn/project.json
-  Status:   Tables ready
-```
+`--init` initializes project memory exactly like `muninn memory init --project .`: it creates
+`~/.muninn/projects/<uid>/memory.db` and writes `.muninn/project.json`. Setup then merges only the
+`muninn` entry, leaves the rest of the configuration untouched and installs a marked rules block
+in the agent's rules file. Swap `cursor` for `claude`, `codex`, `opencode`, `dsh` or any other id
+from `muninn setup --list`. Restart the agent so it loads the MCP server.
 
 Commit `.muninn/project.json`. It is the uid that keeps memory attached if the repository moves,
 is cloned or is checked out on another machine; the database itself stays outside the checkout.
 
-### 2. Register Muninn with your agent (1 min)
+Prefer separate steps? `muninn memory init --project .` followed by
+`muninn setup --agent cursor --project .` does the same thing. `--init` is idempotent when memory
+already exists, and `--dry-run --init` reports what it would create without writing anything.
 
-```sh
-muninn setup --agent cursor --project "$PWD"
-```
-
-Swap `cursor` for `claude`, `codex`, `opencode`, `dsh` or any other id from `muninn setup --list`.
-Setup merges only the `muninn` entry, leaves the rest of the configuration untouched and installs
-a marked rules block in the agent's rules file. Restart the agent so it loads the MCP server.
-
-### 3. Settle a decision (1 min)
+### 2. Settle a decision (1 min)
 
 In the agent, ask for something concrete:
 
@@ -108,7 +99,7 @@ second active decision with the same key is rejected; the agent records a replac
 rules block that `setup` installed is what tells the agent to save here instead of losing the
 reasoning in chat.
 
-### 4. Close the session (1 min)
+### 3. Close the session (1 min)
 
 When the work stops, ask:
 
@@ -123,7 +114,7 @@ muninn end-session \
   --next "write migration;add tests"
 ```
 
-### 5. Start the next session anywhere (1 min)
+### 4. Start the next session anywhere (1 min)
 
 In a new session — the same agent or a different one — the agent calls `muninn_bootstrap`, which
 is what the rules block asks for. The handoff is rendered before decisions, so budget truncation
@@ -320,7 +311,7 @@ muninn mcp run [--db <path>] [--project <path>]
 
 muninn setup [--list] [--agent <id|all|id,id>] [--project <path>] [--home <path>]
              [--components <mcp,rules,portable|all>] [--portable|--no-portable]
-             [--no-rules] [--force] [--dry-run] [--status]
+             [--no-rules] [--force] [--dry-run] [--status] [--init]
 ```
 
 Identity lives in `<project>/.muninn/project.json` (commit it: it is the uid that makes memory
@@ -436,7 +427,10 @@ wrapper, and does not create or initialize a database when called on a default s
 ## Agent Setup
 
 `muninn setup` manages the portable destination `{home}/.muninn/mcp.json` and the JSON- and
-TOML-format agent destinations in the catalog.
+TOML-format agent destinations in the catalog. `--init` initializes project memory first
+(database, registry entry and `.muninn/project.json`, using the `--home` base when supplied),
+idempotently leaving existing memory and markers untouched; `--dry-run --init` only reports what it
+would create.
 
 Nothing is installed that was not selected: `--components` takes any of `mcp`, `rules` and
 `portable` (default: all three), and `--no-rules` / `--no-portable` narrow the same selection.
@@ -445,6 +439,7 @@ Hooks are never installed by `setup`; they are the separate, opt-in `muninn hook
 ```sh
 muninn setup --list                              # print the catalog without writing
 muninn setup                                     # write/merge the portable entry
+muninn setup --agent cursor --project . --init   # initialize memory + configure the agent
 muninn setup --agent cursor,pi --project .       # configure selected agents + portable
 muninn setup --agent all --project .             # every catalog destination + portable
 muninn setup --agent opencode --components mcp   # MCP entry only: no rules, no portable
