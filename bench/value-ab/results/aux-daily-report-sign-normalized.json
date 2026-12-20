@@ -1,0 +1,46 @@
+{
+  "generatedAt": "2026-12-20T11:03:29.473Z",
+  "note": "Post-hoc auxiliary diagnostic reconstructed from saved NDJSON; official pre-registered hidden test results remain in per-run JSON files.",
+  "rows": [
+    {
+      "run": "daily-report-with-r0",
+      "writes": 1,
+      "edits": 1,
+      "tests": 3,
+      "pass": 3,
+      "fail": 0,
+      "status": "passed",
+      "note": "auxiliary sign-normalized post-hoc diagnostic; not the pre-registered score"
+    },
+    {
+      "run": "daily-report-with-r1",
+      "writes": 1,
+      "edits": 1,
+      "tests": 3,
+      "pass": 3,
+      "fail": 0,
+      "status": "passed",
+      "note": "auxiliary sign-normalized post-hoc diagnostic; not the pre-registered score"
+    },
+    {
+      "run": "daily-report-without-r0",
+      "writes": 1,
+      "edits": 1,
+      "tests": 3,
+      "pass": 0,
+      "fail": 3,
+      "status": "failed",
+      "note": "auxiliary sign-normalized post-hoc diagnostic; not the pre-registered score"
+    },
+    {
+      "run": "daily-report-without-r1",
+      "writes": 1,
+      "edits": 1,
+      "tests": 3,
+      "pass": 0,
+      "fail": 3,
+      "status": "failed",
+      "note": "auxiliary sign-normalized post-hoc diagnostic; not the pre-registered score"
+    }
+  ]
+}

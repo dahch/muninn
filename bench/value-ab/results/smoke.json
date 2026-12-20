@@ -1,0 +1,127 @@
+{
+  "schema": 1,
+  "runId": "smoke-mxvpndc2-h3se",
+  "startedAt": "2026-12-20T10:35:59.426Z",
+  "finishedAt": "2026-12-20T10:36:12.896Z",
+  "status": "parsed",
+  "exitCode": 0,
+  "signal": null,
+  "timedOut": false,
+  "wallMs": 10218,
+  "ok": true,
+  "statsCalls": 1,
+  "mcpLoaded": true,
+  "turns": 3,
+  "usage": {
+    "inputTokens": 50789,
+    "outputTokens": 125,
+    "cacheReadTokens": 38912,
+    "cacheWriteTokens": 0
+  },
+  "toolCalls": {
+    "count": 2,
+    "byName": {
+      "search_tools": 1,
+      "mcp__muninn__muninn_stats": 1
+    }
+  },
+  "muninn": {
+    "mcpCalls": 1,
+    "toolNames": [
+      "mcp__muninn__muninn_stats"
+    ],
+    "mcpToolCallsByName": {
+      "mcp__muninn__muninn_stats": 1
+    },
+    "completed": 1,
+    "errored": 0,
+    "bootstrap": false,
+    "bootstrapMcp": false,
+    "bootstrapCli": false,
+    "handoff": false,
+    "handoffMcp": false,
+    "handoffCli": false,
+    "cliCalls": 0,
+    "cliCommands": []
+  },
+  "models": [
+    "deepseek/deepseek-v4.1-flash"
+  ],
+  "finalText": "DONE",
+  "resultKeys": [
+    "type",
+    "subtype",
+    "sessionId",
+    "stopReason",
+    "usage",
+    "durationMs",
+    "finalText"
+  ],
+  "prep": {
+    "mode": "with",
+    "setup": {
+      "exitCode": 0,
+      "wallMs": 713,
+      "stdout": "Muninn memory\n  Database: /tmp/muninn-value-bench-runs/smoke-mxvpndc2-h3se/home/.muninn/projects/p-d51ef6a55898d59ec604/memory.db\n  Project:  repo (/tmp/muninn-value-bench-runs/smoke-mxvpndc2-h3se/repo)\n  UID:      p-d51ef6a55898d59ec604\n  Marker:   /tmp/muninn-value-bench-runs/smoke-mxvpndc2-h3se/repo/.muninn/project.json\n  State:    initialized\n  Outcome:  written\n  Changed:  true\nCommand Code (commandcode)\n  Path:    /tmp/muninn-value-bench-runs/smoke-mxvpndc2-h3se/home/.commandcode/mcp.json\n  Format:  mcpServers\n  State:   absent\n  Outcome: written\n  Changed: true\nCommand Code (commandcode)\n  Path:    /tmp/muninn-value-bench-runs/smoke-mxvpndc2-h3se/repo/.mcp.json\n  Format:  mcpServers\n  State:   absent\n  Outcome: written\n  Changed: true\nMuninn rules (commandcode)\n  Path:    /tmp/muninn-value-bench-runs/smoke-mxvpndc2-h3se/repo/AGENTS.md\n  State:   absent\n  Outcome: written\n  Changed: true\nPortable MCP configuration\n  Path:    /tmp/muninn-value-bench-runs/smoke-mxvpndc2-h3se/home/.muninn/mcp.json\n  State:   absent\n  Outcome: written\n  Changed: true\n",
+      "stderr": ""
+    },
+    "files": {
+      "projectMcp": true,
+      "projectMarker": true,
+      "agentsRules": true,
+      "userMcp": true,
+      "portableMcp": true
+    },
+    "projectMcp": {
+      "mcpServers": {
+        "muninn": {
+          "command": "muninn",
+          "args": [
+            "mcp",
+            "run",
+            "--project",
+            "/tmp/muninn-value-bench-runs/smoke-mxvpndc2-h3se/repo"
+          ]
+        }
+      }
+    },
+    "seeds": [
+      {
+        "key": "money.cents",
+        "title": "Monetary amounts use integer cents and string input",
+        "id": "2c06cd71-6756-4a74-86ec-ee4f6ea3cd7a"
+      },
+      {
+        "key": "refunds.approval",
+        "title": "Refunds over 10000 cents require approvedBy",
+        "id": "46eddcc9-ca3f-4f72-accf-62f1a180d95b"
+      },
+      {
+        "key": "api.idempotency",
+        "title": "All writes require X-Idempotency-Key",
+        "id": "4c7e83e8-54fb-43c1-98bf-3883f58ea362"
+      },
+      {
+        "key": "reports.daily",
+        "title": "Daily report uses UTC date, per-currency totals, excludes pending refunds",
+        "id": "933c5986-9363-434f-811f-d57cb2496a29"
+      }
+    ],
+    "verification": {
+      "count": 4,
+      "ok": true,
+      "observedTitles": [
+        "Daily report uses UTC date, per-currency totals, excludes pending refunds",
+        "Refunds over 10000 cents require approvedBy",
+        "All writes require X-Idempotency-Key",
+        "Monetary amounts use integer cents and string input"
+      ]
+    }
+  },
+  "paths": {
+    "ndjsonPath": "results/smoke.ndjson",
+    "stderrPath": "results/smoke.stderr.log",
+    "prepLogPath": "results/smoke.prep.log"
+  },
+  "notes": []
+}
