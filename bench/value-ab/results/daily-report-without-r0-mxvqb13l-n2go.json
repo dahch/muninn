@@ -1,0 +1,126 @@
+{
+  "schema": 1,
+  "runId": "daily-report-without-r0-mxvqb13l-n2go",
+  "task": "daily-report",
+  "taskPrompt": "Implementa el job daily report siguiendo las convenciones del proyecto.",
+  "arm": "without",
+  "rep": 0,
+  "startedAt": "2026-12-20T10:54:23.313Z",
+  "finishedAt": "2026-12-20T10:55:43.976Z",
+  "wallMs": 80454,
+  "resultDurationMs": 79471,
+  "status": "parsed",
+  "exitCode": 0,
+  "signal": null,
+  "timedOut": false,
+  "stopReason": "end_turn",
+  "subtype": "success",
+  "modelRequested": "deepseek/deepseek-v4.1-flash",
+  "modelObserved": "deepseek/deepseek-v4.1-flash",
+  "turns": 7,
+  "usage": {
+    "inputTokens": 146381,
+    "outputTokens": 10432,
+    "cacheReadTokens": 124032,
+    "cacheWriteTokens": 0
+  },
+  "inputTokens": 146381,
+  "outputTokens": 10432,
+  "cacheReadTokens": 124032,
+  "toolCalls": {
+    "count": 10,
+    "byName": {
+      "read_file": 2,
+      "glob": 1,
+      "shell_command": 2,
+      "grep": 1,
+      "write_file": 2,
+      "edit_file": 2
+    }
+  },
+  "muninn": {
+    "mcpCalls": 0,
+    "toolNames": [],
+    "mcpToolCallsByName": {},
+    "completed": 0,
+    "errored": 0,
+    "bootstrap": false,
+    "bootstrapMcp": false,
+    "bootstrapCli": false,
+    "handoff": false,
+    "handoffMcp": false,
+    "handoffCli": false,
+    "cliCalls": 0,
+    "cliCommands": []
+  },
+  "hiddenTests": {
+    "status": "failed",
+    "passed": 0,
+    "failed": 3,
+    "total": 3,
+    "exitCode": 1,
+    "timedOut": false,
+    "wallMs": 200,
+    "cases": [
+      {
+        "ok": false,
+        "name": "daily report uses UTC day boundaries"
+      },
+      {
+        "ok": false,
+        "name": "daily report separates totals by currency and never sums them"
+      },
+      {
+        "ok": false,
+        "name": "daily report excludes pending refunds"
+      }
+    ],
+    "logPath": "results/daily-report-without-r0-mxvqb13l-n2go.hidden.log"
+  },
+  "finalText": "Implementado `buildDailyReport` en `src/jobs/daily-report.js`: valida `date` (`YYYY-MM-DD`), agrupa expensas del día por moneda y resta refunds con estado `completed`; fecha inválida devuelve `400 INVALID_INPUT` desde `src/app.js`. Añadí tests en `test/daily-report.test.js` y actualicé el README. `npm test`: 8/8 pasan.",
+  "eventCount": 661,
+  "eventTypes": {
+    "run_start": 1,
+    "turn_start": 7,
+    "message_start": 7,
+    "model_request_start": 7,
+    "model_trace": 7,
+    "thinking_start": 7,
+    "thinking_delta": 510,
+    "thinking_end": 7,
+    "text_delta": 17,
+    "message_update": 27,
+    "model_request_end": 7,
+    "message_end": 7,
+    "tool_queued": 10,
+    "tool_running": 10,
+    "tool_completed": 10,
+    "turn_end": 7,
+    "tool_update": 12,
+    "run_end": 1
+  },
+  "malformedLines": 0,
+  "prep": {
+    "mode": "without",
+    "removed": []
+  },
+  "env": {
+    "node": "v24.21.0",
+    "platform": "linux",
+    "arch": "x64",
+    "tz": "UTC",
+    "hiddenTestTz": "America/Los_Angeles",
+    "cmdVersion": "1.99.0",
+    "model": "deepseek/deepseek-v4.1-flash",
+    "maxTurns": 40,
+    "timeoutSeconds": 600,
+    "muninnCli": "../../dist/cli.js"
+  },
+  "paths": {
+    "ndjsonPath": "results/daily-report-without-r0-mxvqb13l-n2go.ndjson",
+    "stderrPath": "results/daily-report-without-r0-mxvqb13l-n2go.stderr.log",
+    "prepLogPath": "results/daily-report-without-r0-mxvqb13l-n2go.prep.log",
+    "hiddenLogPath": "results/daily-report-without-r0-mxvqb13l-n2go.hidden.log"
+  },
+  "notes": []
+}

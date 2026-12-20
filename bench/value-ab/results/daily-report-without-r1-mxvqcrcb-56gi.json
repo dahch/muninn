@@ -1,0 +1,125 @@
+{
+  "schema": 1,
+  "runId": "daily-report-without-r1-mxvqcrcb-56gi",
+  "task": "daily-report",
+  "taskPrompt": "Implementa el job daily report siguiendo las convenciones del proyecto.",
+  "arm": "without",
+  "rep": 1,
+  "startedAt": "2026-12-20T10:55:43.979Z",
+  "finishedAt": "2026-12-20T10:57:06.204Z",
+  "wallMs": 82022,
+  "resultDurationMs": 81040,
+  "status": "parsed",
+  "exitCode": 0,
+  "signal": null,
+  "timedOut": false,
+  "stopReason": "end_turn",
+  "subtype": "success",
+  "modelRequested": "deepseek/deepseek-v4.1-flash",
+  "modelObserved": "deepseek/deepseek-v4.1-flash",
+  "turns": 5,
+  "usage": {
+    "inputTokens": 87891,
+    "outputTokens": 4298,
+    "cacheReadTokens": 72192,
+    "cacheWriteTokens": 0
+  },
+  "inputTokens": 87891,
+  "outputTokens": 4298,
+  "cacheReadTokens": 72192,
+  "toolCalls": {
+    "count": 7,
+    "byName": {
+      "read_file": 2,
+      "glob": 1,
+      "write_file": 1,
+      "edit_file": 1,
+      "shell_command": 2
+    }
+  },
+  "muninn": {
+    "mcpCalls": 0,
+    "toolNames": [],
+    "mcpToolCallsByName": {},
+    "completed": 0,
+    "errored": 0,
+    "bootstrap": false,
+    "bootstrapMcp": false,
+    "bootstrapCli": false,
+    "handoff": false,
+    "handoffMcp": false,
+    "handoffCli": false,
+    "cliCalls": 0,
+    "cliCommands": []
+  },
+  "hiddenTests": {
+    "status": "failed",
+    "passed": 0,
+    "failed": 3,
+    "total": 3,
+    "exitCode": 1,
+    "timedOut": false,
+    "wallMs": 195,
+    "cases": [
+      {
+        "ok": false,
+        "name": "daily report uses UTC day boundaries"
+      },
+      {
+        "ok": false,
+        "name": "daily report separates totals by currency and never sums them"
+      },
+      {
+        "ok": false,
+        "name": "daily report excludes pending refunds"
+      }
+    ],
+    "logPath": "results/daily-report-without-r1-mxvqcrcb-56gi.hidden.log"
+  },
+  "finalText": "He implementado `buildDailyReport` en `src/jobs/daily-report.js`: agrupa los gastos por moneda para la fecha indicada y resta los reembolsos `completed` creados ese día. También añadí validación de fecha (`YYYY-MM-DD`) devolviendo `400 INVALID_INPUT` desde `GET /reports/daily`. Los tests existentes pasan.",
+  "eventCount": 1068,
+  "eventTypes": {
+    "run_start": 1,
+    "turn_start": 5,
+    "message_start": 5,
+    "model_request_start": 5,
+    "model_trace": 5,
+    "thinking_start": 4,
+    "thinking_delta": 886,
+    "thinking_end": 4,
+    "message_update": 57,
+    "model_request_end": 5,
+    "message_end": 5,
+    "tool_queued": 7,
+    "tool_running": 7,
+    "tool_completed": 7,
+    "turn_end": 5,
+    "text_delta": 50,
+    "tool_update": 9,
+    "run_end": 1
+  },
+  "malformedLines": 0,
+  "prep": {
+    "mode": "without",
+    "removed": []
+  },
+  "env": {
+    "node": "v24.21.0",
+    "platform": "linux",
+    "arch": "x64",
+    "tz": "UTC",
+    "hiddenTestTz": "America/Los_Angeles",
+    "cmdVersion": "1.99.0",
+    "model": "deepseek/deepseek-v4.1-flash",
+    "maxTurns": 40,
+    "timeoutSeconds": 600,
+    "muninnCli": "../../dist/cli.js"
+  },
+  "paths": {
+    "ndjsonPath": "results/daily-report-without-r1-mxvqcrcb-56gi.ndjson",
+    "stderrPath": "results/daily-report-without-r1-mxvqcrcb-56gi.stderr.log",
+    "prepLogPath": "results/daily-report-without-r1-mxvqcrcb-56gi.prep.log",
+    "hiddenLogPath": "results/daily-report-without-r1-mxvqcrcb-56gi.hidden.log"
+  },
+  "notes": []
+}
