@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import Database from "better-sqlite3";
 import {
   canonicalPortableEntry,
   getPortableStatus,
@@ -37,6 +38,12 @@ import {
 } from "../src/setup/rules-target.js";
 import { handleSetupCommand, printSetupUsage } from "../src/commands/setup.js";
 import { VERSION, main, parseArgs, usage } from "../src/cli.js";
+import { MemoryService } from "../src/service/memory-service.js";
+import {
+  memoryDbPath,
+  readProjectMarker,
+  readRegistry,
+} from "../src/project/identity.js";
 
 const canonical = { command: "muninn", args: ["mcp", "run"] };
 
@@ -2579,4 +2586,197 @@ describe("marked agent rules setup (Iteration 4)", () => {
     }
   });
 
+});
+
+describe("one-command setup --init (Iteration 5)", () => {
+  let home: string;
+  let project: string;
+  let logSpy: ReturnType<typeof vi.spyOn>;
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "muninn-setup5-home-"));
+    project = fs.mkdtempSync(path.join(os.tmpdir(), "muninn-setup5-project-"));
+    logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    process.exitCode = 0;
+  });
+
+  afterEach(() => {
+    logSpy.mockRestore();
+    errorSpy.mockRestore();
+    process.exitCode = 0;
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(project, { recursive: true, force: true });
+  });
+
+  function loggedText(): string {
+    return [
+      ...logSpy.mock.calls.map((call: unknown[]) => call.join(" ")),
+      ...errorSpy.mock.calls.map((call: unknown[]) => call.join(" ")),
+    ].join("\n");
+  }
+
+  function memoryEnv(): NodeJS.ProcessEnv {
+    return { ...process.env, MUNINN_HOME: path.join(home, ".muninn") };
+  }
+
+  it("initializes memory before writing MCP and rules for a new project", async () => {
+    await handleSetupCommand({
+      "--home": home,
+      "--project": project,
+      "--agent": "cursor",
+      "--init": true,
+    });
+    expect(process.exitCode).toBe(0);
+
+    const markerPath = path.join(project, ".muninn", "project.json");
+    expect(fs.existsSync(markerPath)).toBe(true);
+    const marker = readProjectMarker(project);
+    expect(marker).not.toBeNull();
+    const uid = marker!.uid;
+
+    const dbPath = memoryDbPath(uid, memoryEnv());
+    expect(fs.existsSync(dbPath)).toBe(true);
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      const row = db
+        .prepare("SELECT uid, root_path FROM projects")
+        .get() as { uid: string; root_path: string };
+      expect(row.uid).toBe(uid);
+      expect(row.root_path).toBe(project);
+    } finally {
+      db.close();
+    }
+
+    const registry = readRegistry(memoryEnv());
+    expect(registry.projects.some((entry) => entry.uid === uid)).toBe(true);
+
+    const mcpPath = path.join(project, ".cursor", "mcp.json");
+    expect(fs.existsSync(mcpPath)).toBe(true);
+    expect(readConfig(mcpPath).mcpServers.muninn).toEqual({
+      command: "muninn",
+      args: ["mcp", "run", "--project", project],
+    });
+    expect(fs.readFileSync(path.join(project, ".cursorrules"), "utf8")).toContain(
+      MUNINN_RULES_START,
+    );
+
+    const text = loggedText();
+    expect(text).toContain("Muninn memory");
+    expect(text).toContain(dbPath);
+    expect(text).toContain("State:    initialized");
+  });
+
+  it("is idempotent on an initialized project and preserves memory, uid and marker", async () => {
+    await handleSetupCommand({
+      "--home": home,
+      "--project": project,
+      "--agent": "cursor",
+      "--init": true,
+    });
+    expect(process.exitCode).toBe(0);
+
+    const markerPath = path.join(project, ".muninn", "project.json");
+    const marker = readProjectMarker(project)!;
+    const uid = marker.uid;
+    const dbPath = memoryDbPath(uid, memoryEnv());
+    const service = new MemoryService({
+      dbPath,
+      projectRoot: project,
+      env: memoryEnv(),
+    });
+    try {
+      service.saveObservation({
+        category: "decision",
+        title: "Keep existing memory",
+        content: "Saved before the second init run",
+        topicKey: "setup.init",
+      });
+    } finally {
+      service.close();
+    }
+
+    const markerBytes = fs.readFileSync(markerPath);
+    const markerStat = fs.statSync(markerPath);
+    logSpy.mockClear();
+    errorSpy.mockClear();
+    process.exitCode = 0;
+
+    await handleSetupCommand({
+      "--home": home,
+      "--project": project,
+      "--agent": "cursor",
+      "--init": true,
+    });
+    expect(process.exitCode).toBe(0);
+    expect(readProjectMarker(project)?.uid).toBe(uid);
+    expect(fs.readFileSync(markerPath)).toEqual(markerBytes);
+    expect(fs.statSync(markerPath).mtimeMs).toBe(markerStat.mtimeMs);
+    expect(fs.readdirSync(path.join(project, ".muninn"))).toEqual([
+      "project.json",
+    ]);
+
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      const observations = db
+        .prepare("SELECT title FROM observations")
+        .all() as { title: string }[];
+      expect(observations.map((row) => row.title)).toEqual([
+        "Keep existing memory",
+      ]);
+      const projects = db.prepare("SELECT uid FROM projects").all() as {
+        uid: string;
+      }[];
+      expect(projects).toEqual([{ uid }]);
+    } finally {
+      db.close();
+    }
+
+    const text = loggedText();
+    expect(text).toContain("already initialized");
+    expect(text).toContain("Outcome:  present");
+  });
+
+  it("does not create memory or a marker without --init", async () => {
+    await handleSetupCommand({
+      "--home": home,
+      "--project": project,
+      "--agent": "cursor",
+      "--no-portable": true,
+    });
+    expect(process.exitCode).toBe(0);
+    expect(fs.existsSync(path.join(project, ".muninn"))).toBe(false);
+    expect(fs.existsSync(path.join(home, ".muninn"))).toBe(false);
+    expect(fs.existsSync(path.join(project, ".cursor", "mcp.json"))).toBe(true);
+  });
+
+  it("reports --init under --dry-run without creating the database or marker", async () => {
+    await handleSetupCommand({
+      "--home": home,
+      "--project": project,
+      "--agent": "cursor",
+      "--no-portable": true,
+      "--init": true,
+      "--dry-run": true,
+    });
+    expect(process.exitCode).toBe(0);
+    expect(fs.existsSync(path.join(project, ".muninn"))).toBe(false);
+    expect(fs.existsSync(path.join(home, ".muninn"))).toBe(false);
+    expect(fs.readdirSync(project)).toEqual([]);
+
+    const text = loggedText();
+    expect(text).toContain("Muninn memory");
+    expect(text).toContain(path.join(home, ".muninn", "projects"));
+    expect(text).toContain("Dry run: no files were written");
+  });
+
+  it("documents --init in usage and parses it as a boolean flag", async () => {
+    const parsed = parseArgs(["setup", "--init", "--agent", "cursor"]);
+    expect(parsed["--init"]).toBe(true);
+    expect(parsed["--agent"]).toBe("cursor");
+
+    await handleSetupCommand({ "--help": true });
+    expect(loggedText()).toContain("--init");
+  });
 });

@@ -520,30 +520,35 @@ export function tryGetGitRemote(gitRoot: string): string | null {
  */
 export function resolveDatabasePath(
   customPath?: string,
-  startDir: string = process.cwd()
+  startDir: string = process.cwd(),
+  env: NodeJS.ProcessEnv = process.env
 ): string {
   if (customPath !== undefined && customPath !== "") {
     return customPath;
   }
-  if (process.env.MUNINN_LEGACY_STORAGE === "1") {
+  if (env.MUNINN_LEGACY_STORAGE === "1") {
     const gitRoot = findGitRoot(startDir);
     if (gitRoot) {
       return path.join(gitRoot, ".huginn", "muninn.db");
     }
     return path.join(os.homedir(), ".huginn", "muninn.db");
   }
-  const context = resolveProjectContext({ startDir, explicitRoot: startDir });
-  return memoryDbPath(context.uid);
+  const context = resolveProjectContext({ startDir, explicitRoot: startDir, env });
+  return memoryDbPath(context.uid, env);
 }
 
 /**
  * Initializes and returns a SQLite database instance using better-sqlite3.
  * Configures foreign_keys = ON, journal_mode = WAL, busy_timeout = 5000, recursive_triggers = ON, and executes schema.sql DDL.
  */
-export function getDatabase(dbPath?: string, startDir?: string): Database.Database {
+export function getDatabase(
+  dbPath?: string,
+  startDir?: string,
+  env: NodeJS.ProcessEnv = process.env
+): Database.Database {
   // The database and the project record must come from ONE root (ADR-49): the
   // caller passes the same directory it hands to `ensureProject`.
-  const resolvedPath = resolveDatabasePath(dbPath, startDir);
+  const resolvedPath = resolveDatabasePath(dbPath, startDir, env);
 
   if (resolvedPath !== ":memory:") {
     // A cloned repository can ship `.huginn` — or the database file itself — as a

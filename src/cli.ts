@@ -62,6 +62,7 @@ const BOOLEAN_FLAGS = new Set([
   "--force",
   "--dry-run",
   "--status",
+  "--init",
   "--portable",
   "--no-portable",
   "--no-rules",
@@ -144,7 +145,7 @@ Usage:
   muninn check [files...] [--project <path>] [--tsconfig <path>]
   muninn mcp run [--db <path>] [--project <path>]
   muninn setup [--list] [--agent <id|all|id,id>] [--project <path>] [--home <path>]
-               [--portable|--no-portable] [--no-rules] [--force] [--dry-run] [--status]
+               [--portable|--no-portable] [--no-rules] [--force] [--dry-run] [--status] [--init]
 
 Commands:
   memory   query and manage the persistent codebase memory (init, save, list, search,

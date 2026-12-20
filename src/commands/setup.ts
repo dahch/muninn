@@ -37,13 +37,17 @@ import {
   type RulesTargetStatus,
 } from "../setup/rules-target.js";
 import { sanitizeTerminalText } from "../util/text.js";
+import {
+  initializeProjectMemory,
+  type ProjectMemoryInitialization,
+} from "../service/project-init.js";
 
 export function printSetupUsage(): void {
   console.log(`muninn setup — Install and diagnose Muninn agent integrations
 
 Usage:
   muninn setup [--components <list|all>] [--portable] [--no-rules] [--force]
-               [--dry-run] [--status] [--list]
+               [--dry-run] [--status] [--list] [--init]
                [--agent <id|all|id,id>] [--project <path>] [--home <path>]
 
 Options:
@@ -59,6 +63,7 @@ Options:
   --force          Replace a different existing Muninn entry
   --dry-run        Report intended changes without writing
   --status         Report configuration state without writing
+  --init           Initialize project memory (database + marker) before configuring
 `);
 }
 
@@ -263,6 +268,27 @@ function printJsonReport(report: JsonTargetReport): void {
   }
 }
 
+function printMemoryReport(report: ProjectMemoryInitialization): void {
+  console.log("Muninn memory");
+  console.log(`  Database: ${report.databasePath}`);
+  console.log(`  Project:  ${report.projectName} (${report.projectRoot})`);
+  console.log(`  UID:      ${report.uid}`);
+  if (report.markerPath) {
+    console.log(`  Marker:   ${report.markerPath}`);
+  }
+  const state = report.alreadyInitialized
+    ? "already initialized"
+    : report.dryRun
+      ? "would initialize"
+      : "initialized";
+  console.log(`  State:    ${state}`);
+  console.log(`  Outcome:  ${report.changed ? "written" : "present"}`);
+  console.log(`  Changed:  ${report.changed}`);
+  if (report.dryRun) {
+    console.log("  Dry run: no files were written");
+  }
+}
+
 function printCatalog(projectPath: string | undefined, homeDir: string | undefined): void {
   console.log("Muninn agent setup catalog");
   for (const id of AGENT_IDS) {
@@ -364,11 +390,12 @@ export async function handleSetupCommand(
   const status = isEnabled(args["--status"]);
   const dryRun = isEnabled(args["--dry-run"]);
   const force = isEnabled(args["--force"]);
+  const init = isEnabled(args["--init"]);
   const agentValue = args["--agent"];
   const hasAgent = agentValue !== undefined && agentValue !== false;
 
-  if (list && (status || dryRun || force || noPortable || hasAgent)) {
-    setupError("--list cannot be combined with --status, --dry-run, --force, --agent, or --no-portable.");
+  if (list && (status || dryRun || force || noPortable || hasAgent || init)) {
+    setupError("--list cannot be combined with --status, --dry-run, --force, --agent, --no-portable, or --init.");
     printSetupUsage();
     return;
   }
@@ -477,6 +504,27 @@ export async function handleSetupCommand(
 
     if (fatal) process.exitCode = 1;
     return;
+  }
+
+  if (init) {
+    const memoryEnv =
+      home !== undefined
+        ? { ...process.env, MUNINN_HOME: path.join(home, ".muninn") }
+        : process.env;
+    try {
+      const report = initializeProjectMemory({
+        projectRoot: projectPath,
+        dryRun,
+        preserveMarker: true,
+        env: memoryEnv,
+      });
+      printMemoryReport(report);
+    } catch (err) {
+      setupError(
+        `Cannot initialize project memory: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return;
+    }
   }
 
   const includePortable = components.has("portable");

@@ -11,7 +11,7 @@ import {
   type SessionBriefBudget,
 } from "../service/memory-service.js";
 import { startMcpServer } from "../mcp/server.js";
-import { writeProjectMarker } from "../project/identity.js";
+import { initializeProjectMemory } from "../service/project-init.js";
 import { handleHandoffCommand } from "./handoff.js";
 import { indexFilesIntoMuninn } from "../indexer/ast-indexer.js";
 import { sanitizeTerminalText } from "../util/text.js";
@@ -194,35 +194,19 @@ export async function handleMemoryCommand(
   }
 
   if (subcommand === "init") {
-    const service = new MemoryService({ dbPath, projectRoot });
-    try {
-      const project = service.currentProject;
-      const uid = project.uid ?? service.projectUid;
-      console.log(chalk.green("✔ Muninn memory database initialized"));
-      console.log(`  Database: ${service.db.name}`);
-      console.log(`  Project:  ${project.name} (${project.root_path})`);
-      console.log(`  UID:      ${uid}`);
-      // The committed marker is what makes the identity portable across clones,
-      // machines and agents. It is only written for a real project directory and
-      // a default (non-:memory:) database.
-      if (!args["--no-marker"] && dbPath === undefined) {
-        try {
-          const stat = fs.statSync(project.root_path);
-          if (stat.isDirectory()) {
-            const markerPath = writeProjectMarker(project.root_path, {
-              uid,
-              name: project.name,
-            });
-            console.log(`  Marker:   ${markerPath}`);
-          }
-        } catch {
-          // A read-only project still gets its memory; the marker is optional.
-        }
-      }
-      console.log(`  Status:   Tables ready`);
-    } finally {
-      service.close?.();
+    const result = initializeProjectMemory({
+      dbPath,
+      projectRoot,
+      noMarker: Boolean(args["--no-marker"]),
+    });
+    console.log(chalk.green("✔ Muninn memory database initialized"));
+    console.log(`  Database: ${result.databasePath}`);
+    console.log(`  Project:  ${result.projectName} (${result.projectRoot})`);
+    console.log(`  UID:      ${result.uid}`);
+    if (result.markerWritten && result.markerPath) {
+      console.log(`  Marker:   ${result.markerPath}`);
     }
+    console.log(`  Status:   Tables ready`);
     return;
   }
 
