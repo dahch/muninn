@@ -1462,20 +1462,22 @@ identity, before decisions, so budget truncation protects continuity first.
    fingerprint, different bytes are parsed. `code_index_roots` stores the worktree HEAD, indexer
    version and file count for cheap freshness checks.
 3. **Extraction** (`graph/extractor.ts`, `graph/treesitter.ts`): Tier A uses `ts.createSourceFile`
-   with spans, imports, heritage and call sites; Tier B lazily loads `web-tree-sitter` and a WASM
-   grammar from `@vscode/tree-sitter-wasm` for Python, Go, Rust, Java, C/C++, C#, Ruby, PHP and Bash,
-   extracting definitions, imports and calls from the AST; Tier C runs per-language regex tables when
-   the pack is missing or `MUNINN_TREESITTER=0`. Configuration formats have their own dependency-free
-   structural Tier C extractors (`graph/structures.ts`): HCL keeps brace/comment/heredoc state,
-   YAML classifies GitHub Actions, Kubernetes, Docker Compose and generic documents by content,
-   Dockerfile joins continuations and Makefile joins rule lines. The indexer is async so the WASM
-   parser initialises once and every file reuses it.
+   with spans, imports, heritage and call sites; it also tracks local bindings for calls in variable
+   initializers, function aliases, callbacks passed as arguments, object-literal properties and
+   renamed destructuring, and emits `exports` edges for re-export aliases. Tier B lazily loads
+   `web-tree-sitter` and a WASM grammar from `@vscode/tree-sitter-wasm` for Python, Go, Rust, Java,
+   C/C++, C#, Ruby, PHP and Bash, extracting definitions, imports and calls from the AST; Tier C
+   runs per-language regex tables when the pack is missing or `MUNINN_TREESITTER=0`. Configuration
+   formats have their own dependency-free structural Tier C extractors (`graph/structures.ts`): HCL
+   keeps brace/comment/heredoc state, YAML classifies GitHub Actions, Kubernetes, Docker Compose and
+   generic documents by content, Dockerfile joins continuations and Makefile joins rule lines. The
+   indexer is async so the WASM parser initialises once and every file reuses it.
    Every symbol gets a canonical `<file>::<Class.method>` qualified name (duplicates get a line
    suffix); every edge carries confidence.
 4. **Write and resolve** (one transaction): replace the changed file's rows, insert symbol ids,
    rebuild name/qualified/file maps, resolve edges (import specifiers to files, names to same-file
-   then project-unique symbols), mark `ambiguous`/`external`/`unresolved`, prune deleted files and
-   dangling edges.
+   then project-unique symbols, imported calls inside their target module through `exports` aliases),
+   mark `ambiguous`/`external`/`unresolved`, prune deleted files and dangling edges.
 5. **Queries** (`graph/queries.ts`): FTS5 symbol search, node with a line-numbered source slice,
    callers/callees, bounded impact BFS, implementations, file imports, import cycles, affected
    tests, file tree, and `buildExplore`, which assembles a budgeted Markdown answer.

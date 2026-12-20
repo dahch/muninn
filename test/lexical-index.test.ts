@@ -250,6 +250,6 @@ describe("incremental indexing correctness", () => {
         "SELECT indexer_version FROM code_index_state LIMIT 1"
       )
       .get();
-    expect(state?.indexer_version).toBe(3);
+    expect(state?.indexer_version).toBe(4);
   });
 });

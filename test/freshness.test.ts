@@ -110,7 +110,7 @@ describe("code-graph freshness", () => {
       )
       .get();
     expect(row?.files).toBeGreaterThan(0);
-    expect(row?.indexer_version).toBe(3);
+    expect(row?.indexer_version).toBe(4);
   });
 });
 
