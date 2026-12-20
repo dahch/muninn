@@ -2,6 +2,12 @@
 
 ## [0.6.1] - 2026-12-21
 
+Muninn 0.6.1 (2026-12-21) focuses on onboarding and honest expectations. `muninn setup --init`
+initializes project memory and configures an agent in one idempotent command, with a read-only
+`--dry-run` preview; the README now separates core scope from integrations and optional surfaces,
+documents its honest limitations, and publishes early A/B evidence from an out-of-repo mini-service
+experiment.
+
 ### Added
 
 - **One-command onboarding with `muninn setup --init`.** The new boolean flag initializes the
