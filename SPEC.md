@@ -195,10 +195,10 @@ are flagged so affected tests can be reported). TypeScript and JavaScript shall 
 
 ### Agent setup catalog and command
 
-**REQ-17 — Provide a catalog of supported agent destinations.** Muninn shall define the setup catalog under `src/setup/` and integrate it with `src/commands/` and `src/cli.ts`. The catalog shall contain the 14 destinations `cursor`, `claude`, `opencode`, `devin`, `qwen`, `codex`, `agy`, `kimi`, `pi`, `commandcode`, `omp`, `mcode`, `mimo`, and `dsh`. Each destination shall define an ID, label, format, MCP paths, rules file, rules strategy (`dedicated`, `marked-block` or `none`) and, where the agent exposes one, a hooks descriptor, matching the routes and formats of the Huginn integrator reference. `dsh` is a `manual` destination: it has no mergeable MCP path and setup reports the `dsh-mcp` plugin steps instead.
+**REQ-17 — Provide a catalog of supported agent destinations.** Muninn shall define the setup catalog under `src/setup/` and integrate it with `src/commands/` and `src/cli.ts`. The catalog shall contain the 9 destinations `cursor`, `claude`, `opencode`, `devin`, `qwen`, `codex`, `commandcode`, `mimo`, and `dsh`. Each destination shall define an ID, label, format, MCP paths, rules file, rules strategy (`dedicated`, `marked-block` or `none`) and, where the agent exposes one, a hooks descriptor. `dsh` is a `manual` destination: it has no mergeable MCP path and setup reports the `dsh-mcp` plugin steps instead.
 
 **AC-17**
-- Catalog IDs are unique and exactly cover the 14 listed destinations.
+- Catalog IDs are unique and exactly cover the 9 listed destinations.
 - Catalog routes and formats match the reference definitions; any correction is covered by a test that fixes the intended route.
 - MCP paths support `{project}`, `{home}`, and `{opencodeConfigDir}` markers.
 - `resolveMcpPaths(target, { projectPath, homeDir, opencodeConfigDir, env })` expands markers using platform path APIs.

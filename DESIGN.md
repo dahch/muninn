@@ -852,7 +852,7 @@ flowchart TD
 #### 7. `muninn setup [--list] [--agent <id|all|id,id>] [--project <path>] [--home <path>] [--portable|--no-portable] [--no-rules] [--force] [--dry-run] [--status] [--init]`
 
 - **Purpose**: List, install, or diagnose Muninn's portable configuration, the JSON-format
-  destinations, the Codex TOML destination, and per-agent rules in the 14-destination catalog:
+  destinations, the Codex TOML destination, and per-agent rules in the 9-destination catalog:
   a marked block for shared files and a dedicated file where the catalog declares a native slot
   (`.claude/rules/muninn.md`, `.windsurf/rules/muninn.md`). See §7
   and [`plan.md`](./plan.md).
@@ -1254,7 +1254,7 @@ export interface SymbolInspection {
 
 ## 7. Agent Setup — Catalog, JSON/TOML Destinations, Rules, and Portable MCP Configuration
 
-`src/setup/registry.ts` holds the 14-destination catalog (13 writable formats plus the manual
+`src/setup/registry.ts` holds the 9-destination catalog (8 writable destinations plus the manual
 `dsh` destination), path resolver, and explicit per-target
 executable mapping used for `not installed` warnings (`null` for IDE/web targets such as `cursor` and
 `devin`, which are never probed); `src/setup/json-target.ts` shares JSON inspection, merging,
@@ -1267,8 +1267,8 @@ reporting, and `src/cli.ts` routes `muninn setup`. The authoritative behavior is
 
 ### Catalog and path resolution
 
-The catalog IDs are `cursor`, `claude`, `opencode`, `devin`, `qwen`, `codex`, `agy`, `kimi`, `pi`,
-`commandcode`, `omp`, `mcode`, `mimo`, and `dsh`, with the labels, formats, MCP path templates, and rules-file
+The catalog IDs are `cursor`, `claude`, `opencode`, `devin`, `qwen`, `codex`, `commandcode`, `mimo`,
+and `dsh`, with the labels, formats, MCP path templates, and rules-file
 paths from the Huginn integrator reference. `dsh` is `manual`: setup prints the `dsh-mcp` plugin steps
 instead of writing a file DSH does not have. `{project}`, `{home}`, and `{opencodeConfigDir}` expand
 with platform path APIs. `MUNINN_AGENT_<ID>_MCP_PATH` replaces a target's paths with a colon-separated

@@ -207,9 +207,13 @@ unversioned) ran a small expense service: 3 tasks × 2 arms × 2 reps = 12 runs,
 `daily-report` is inconclusive because the pre-registered test was ambiguous; an auxiliary
 sign-normalized diagnostic scored 6/6 vs 0/6, but it is not the score. All 6 treatment runs used MCP
 (7–10 calls, `muninn_bootstrap` + `muninn_handoff`); 0 control runs did. Cost: roughly 2.5–3× input
-tokens and 2–3× wall time. Caveats: N=2, one model, one mini-repo, author-written tests. As noted in
-[Honest limitations](#honest-limitations), if the convention is already in the README, memory adds
-nothing.
+tokens and 2–3× wall time. Caveats: N=2, one model, one mini-repo, author-written tests.
+
+**When not to use Muninn.** Skip it for short tasks where the activation and handoff overhead
+outweighs the benefit, and when the convention is already in the README or docs an agent reads
+directly — recall adds nothing there (see [Honest limitations](#honest-limitations)). The trade-off
+is real: roughly 2.5–3× input tokens and 2–3× wall time, so Muninn fits multi-session continuity and
+undocumented conventions, not every task.
 
 ## Overview
 
@@ -462,7 +466,7 @@ Hooks are never installed by `setup`; they are the separate, opt-in `muninn hook
 muninn setup --list                              # print the catalog without writing
 muninn setup                                     # write/merge the portable entry
 muninn setup --agent cursor --project . --init   # initialize memory + configure the agent
-muninn setup --agent cursor,pi --project .       # configure selected agents + portable
+muninn setup --agent cursor,commandcode --project .   # configure selected agents + portable
 muninn setup --agent all --project .             # every catalog destination + portable
 muninn setup --agent opencode --components mcp   # MCP entry only: no rules, no portable
 muninn setup --agent claude --components mcp,rules --project .  # MCP entry + rules file
@@ -472,8 +476,8 @@ muninn setup --status --agent claude --project . # selected agents + portable, r
 muninn setup --dry-run --agent all --project .   # report intended actions without writing
 ```
 
-The catalog is `cursor`, `claude`, `opencode`, `devin`, `qwen`, `codex`, `agy`, `kimi`, `pi`,
-`commandcode`, `omp`, `mcode`, `mimo`, and `dsh`. DSH Desktop is a **manual** destination: it stores MCP
+The catalog is `cursor`, `claude`, `opencode`, `devin`, `qwen`, `codex`, `commandcode`, `mimo`, and
+`dsh`. DSH Desktop is a **manual** destination: it stores MCP
 servers inside its `dsh-mcp` plugin rather than in a config file, so setup prints the steps instead of
 writing (install `dsh-mcp` in the profile, then add Muninn from its MCP UI). Path templates expand `{project}`, `{home}`, and
 `{opencodeConfigDir}`; `MUNINN_AGENT_<ID>_MCP_PATH` (colon-separated) overrides a target's paths, and
@@ -481,11 +485,11 @@ writing (install `dsh-mcp` in the profile, then add Muninn from its MCP UI). Pat
 overrides the OpenCode config directory (`HUGINN_OPENCODE_CONFIG_DIR` is the fallback). Project-contained
 config files get `--project <absolute path>`; shared user-level and portable files never pin a project.
 
-The registry has 14 agents. Beyond each destination's MCP config format, the extra support level
+The registry has 9 agents. Beyond each destination's MCP config format, the extra support level
 depends on two catalog fields: whether the agent declares a rules file and whether it has a hook
-installer. Every agent except DSH receives rules (most via a marked block in `AGENTS.md`;
-Claude Code and Devin get a dedicated file), and hooks exist only for Claude Code, installed
-separately as an opt-in (`muninn hooks install --agent claude`).
+installer. Every agent except DSH receives rules (Cursor uses `.cursorrules`, Qwen uses `QWEN.md`,
+most others use a marked block in `AGENTS.md`; Claude Code and Devin get a dedicated file), and hooks
+exist only for Claude Code, installed separately as an opt-in (`muninn hooks install --agent claude`).
 
 | Agent | Rules | Hooks |
 |---|---|---|
@@ -495,14 +499,13 @@ separately as an opt-in (`muninn hooks install --agent claude`).
 | `devin` | yes — dedicated `.windsurf/rules/muninn.md` | no |
 | `qwen` | yes — marked block in `QWEN.md` | no |
 | `codex` | yes — marked block in `AGENTS.md` | no |
-| `agy` | yes — marked block in `AGENTS.md` | no |
-| `kimi` | yes — marked block in `AGENTS.md` | no |
-| `pi` | yes — marked block in `AGENTS.md` | no |
 | `commandcode` | yes — marked block in `AGENTS.md` | no |
-| `omp` | yes — marked block in `AGENTS.md` | no |
-| `mcode` | yes — marked block in `AGENTS.md` | no |
 | `mimo` | yes — marked block in `AGENTS.md` | no |
 | `dsh` | no — manual MCP setup | no |
+
+Generic duplicates of the `mcpServers` + `AGENTS.md` integration (`agy`, `kimi`, `pi`, `omp`,
+`mcode`) were removed from the catalog. If you used one of them, add the standard MCP entry manually
+as shown in [MCP](#mcp) and place the rules block in the agent's rules file if it reads one.
 
 Standard entries are `{ "command": "muninn", "args": ["mcp", "run"] }` under `mcpServers.muninn`.
 OpenCode uses `{ "type": "local", "command": ["muninn", "mcp", "run"], "enabled": true }` under
