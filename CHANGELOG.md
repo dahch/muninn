@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.6.1] - 2026-12-21
 
 ### Added
 
@@ -18,6 +18,19 @@
   the TUI and the optional tree-sitter pack), adds an "Honest limitations" section (lexical search,
   heuristic edges, advisory rules, local-only storage), documents the 14-agent registry with
   per-agent rules and hooks support, and uses lowercase dot-namespaced topic keys in all examples.
+
+### Evidence
+
+- **Early A/B evidence of memory value.** An out-of-repo experiment
+  (`/home/dahch/muninn-value-bench`, harness and JSON results unversioned) ran a small expense
+  service with 3 tasks × 2 arms × 2 reps = 12 runs (Command Code 1.99.0, `deepseek-v4.1-flash`,
+  pre-registered hidden tests, isolated `HOME`). `refunds` scored 12/12 with Muninn vs 0/12 without;
+  `create-expense` 10/12 vs 4/12 (amount checks 8/8 vs 4/8); `daily-report` was inconclusive because
+  the pre-registered test was ambiguous (auxiliary sign-normalized diagnostic 6/6 vs 0/6, not the
+  score). All 6 treatment runs used MCP (7–10 calls, `muninn_bootstrap` + `muninn_handoff`) vs 0
+  control runs, at roughly 2.5–3× input tokens and 2–3× wall time. The README adds the table, the
+  caveats (N=2, one model, one mini-repo, author-written tests) and the limitation that a
+  convention already in the README adds nothing.
 
 ## 0.6.0
 

@@ -188,6 +188,28 @@ tree-sitter pack sit on top of the same store and never change this contract.
   JSONL (`muninn memory sync`, `muninn snapshot` / `muninn restore`) or by copying the database.
 - **Not a vector store.** "Semantic" is not used as a product descriptor: the memory is
   deterministic and inspectable, not a vector index with similarity search.
+- **If the convention is already in the README, memory adds nothing.** A rule an agent can read
+  directly from the repository's README or rules file needs no recall; Muninn helps with knowledge
+  that is undocumented, spread across sessions or expensive to rediscover.
+
+## Does it work? (early evidence)
+
+An out-of-repo A/B experiment (`/home/dahch/muninn-value-bench`, harness and JSON results
+unversioned) ran a small expense service: 3 tasks × 2 arms × 2 reps = 12 runs, with Command Code
+(`cmd`) 1.99.0, `deepseek-v4.1-flash`, pre-registered hidden tests and an isolated `HOME`.
+
+| Task | With Muninn | Without Muninn |
+|---|---|---|
+| `refunds` | 12/12 | 0/12 |
+| `create-expense` | 10/12 (amount checks 8/8) | 4/12 (amount checks 4/8) |
+| `daily-report` | Inconclusive | Inconclusive |
+
+`daily-report` is inconclusive because the pre-registered test was ambiguous; an auxiliary
+sign-normalized diagnostic scored 6/6 vs 0/6, but it is not the score. All 6 treatment runs used MCP
+(7–10 calls, `muninn_bootstrap` + `muninn_handoff`); 0 control runs did. Cost: roughly 2.5–3× input
+tokens and 2–3× wall time. Caveats: N=2, one model, one mini-repo, author-written tests. As noted in
+[Honest limitations](#honest-limitations), if the convention is already in the README, memory adds
+nothing.
 
 ## Overview
 
