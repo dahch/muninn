@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- **README evidence adds when not to use Muninn.** The evidence section now states explicitly that
+  short tasks and conventions already documented in the README or docs do not benefit from memory
+  recall, and records the measured trade-off of roughly 2.5–3× input tokens and 2–3× wall time.
+- **Agent setup catalog pruned from 14 to 9 destinations.** The generic `mcpServers` + `AGENTS.md`
+  duplicates `agy`, `kimi`, `pi`, `omp` and `mcode` were removed from `src/setup/registry.ts`; the
+  catalog keeps `cursor`, `claude`, `opencode`, `devin`, `qwen`, `codex`, `commandcode`, `mimo` and
+  `dsh` (dedicated rules, hook, TOML, OpenCode-format or manual integrations). Users of a removed
+  agent can add the standard MCP entry manually as documented in the README's MCP section.
+
 ## [0.6.1] - 2026-12-21
 
 Muninn 0.6.1 (2026-12-21) focuses on onboarding and honest expectations. `muninn setup --init`

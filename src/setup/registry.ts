@@ -39,12 +39,7 @@ export type AgentId =
   | "devin"
   | "qwen"
   | "codex"
-  | "agy"
-  | "kimi"
-  | "pi"
   | "commandcode"
-  | "omp"
-  | "mcode"
   | "mimo"
   | "dsh";
 
@@ -146,33 +141,6 @@ export const AGENT_REGISTRY: Record<AgentId, AgentTarget> = {
     rulesStrategy: "marked-block",
     executable: "codex",
   },
-  agy: {
-    id: "agy",
-    label: "Antigravity CLI (agy)",
-    format: "mcpServers",
-    mcpPaths: ["{home}/.gemini/config/mcp_config.json", "{project}/.agents/mcp_config.json"],
-    rulesFile: "AGENTS.md",
-    rulesStrategy: "marked-block",
-    executable: "agy",
-  },
-  kimi: {
-    id: "kimi",
-    label: "Kimi Code CLI",
-    format: "mcpServers",
-    mcpPaths: ["{home}/.kimi-code/mcp.json", "{project}/.kimi/mcp.json"],
-    rulesFile: "AGENTS.md",
-    rulesStrategy: "marked-block",
-    executable: "kimi",
-  },
-  pi: {
-    id: "pi",
-    label: "Pi coding agent",
-    format: "mcpServers",
-    mcpPaths: ["{home}/.pi/agent/mcp.json", "{project}/.pi/mcp.json"],
-    rulesFile: "AGENTS.md",
-    rulesStrategy: "marked-block",
-    executable: "pi",
-  },
   commandcode: {
     id: "commandcode",
     label: "Command Code",
@@ -181,24 +149,6 @@ export const AGENT_REGISTRY: Record<AgentId, AgentTarget> = {
     rulesFile: "AGENTS.md",
     rulesStrategy: "marked-block",
     executable: "commandcode",
-  },
-  omp: {
-    id: "omp",
-    label: "Oh My Pi",
-    format: "mcpServers",
-    mcpPaths: ["{home}/.omp/mcp.json", "{project}/.omp/mcp.json"],
-    rulesFile: "AGENTS.md",
-    rulesStrategy: "marked-block",
-    executable: "omp",
-  },
-  mcode: {
-    id: "mcode",
-    label: "MiniMax Code",
-    format: "mcpServers",
-    mcpPaths: ["{project}/.mcp.json"],
-    rulesFile: "AGENTS.md",
-    rulesStrategy: "marked-block",
-    executable: "mcode",
   },
   mimo: {
     id: "mimo",

@@ -570,7 +570,7 @@ describe("JSON agent catalog and setup (Iteration 2)", () => {
     return JSON.parse(fs.readFileSync(filePath, "utf8"));
   }
 
-  it("defines exactly the 14 reference destinations with routes, formats, and rules files", () => {
+  it("defines exactly the supported destinations with routes, formats, and rules files", () => {
     expect(AGENT_IDS).toEqual([
       "cursor",
       "claude",
@@ -578,16 +578,11 @@ describe("JSON agent catalog and setup (Iteration 2)", () => {
       "devin",
       "qwen",
       "codex",
-      "agy",
-      "kimi",
-      "pi",
       "commandcode",
-      "omp",
-      "mcode",
       "mimo",
       "dsh",
     ]);
-    expect(new Set(AGENT_IDS).size).toBe(14);
+    expect(new Set(AGENT_IDS).size).toBe(9);
     expect(AGENT_REGISTRY.opencode).toMatchObject({
       label: "OpenCode",
       format: "opencode",
@@ -670,30 +665,6 @@ describe("JSON agent catalog and setup (Iteration 2)", () => {
         rulesStrategy: "marked-block",
         executable: "codex",
       },
-      agy: {
-        label: "Antigravity CLI (agy)",
-        format: "mcpServers",
-        mcpPaths: ["{home}/.gemini/config/mcp_config.json", "{project}/.agents/mcp_config.json"],
-        rulesFile: "AGENTS.md",
-        rulesStrategy: "marked-block",
-        executable: "agy",
-      },
-      kimi: {
-        label: "Kimi Code CLI",
-        format: "mcpServers",
-        mcpPaths: ["{home}/.kimi-code/mcp.json", "{project}/.kimi/mcp.json"],
-        rulesFile: "AGENTS.md",
-        rulesStrategy: "marked-block",
-        executable: "kimi",
-      },
-      pi: {
-        label: "Pi coding agent",
-        format: "mcpServers",
-        mcpPaths: ["{home}/.pi/agent/mcp.json", "{project}/.pi/mcp.json"],
-        rulesFile: "AGENTS.md",
-        rulesStrategy: "marked-block",
-        executable: "pi",
-      },
       commandcode: {
         label: "Command Code",
         format: "mcpServers",
@@ -701,22 +672,6 @@ describe("JSON agent catalog and setup (Iteration 2)", () => {
         rulesFile: "AGENTS.md",
         rulesStrategy: "marked-block",
         executable: "commandcode",
-      },
-      omp: {
-        label: "Oh My Pi",
-        format: "mcpServers",
-        mcpPaths: ["{home}/.omp/mcp.json", "{project}/.omp/mcp.json"],
-        rulesFile: "AGENTS.md",
-        rulesStrategy: "marked-block",
-        executable: "omp",
-      },
-      mcode: {
-        label: "MiniMax Code",
-        format: "mcpServers",
-        mcpPaths: ["{project}/.mcp.json"],
-        rulesFile: "AGENTS.md",
-        rulesStrategy: "marked-block",
-        executable: "mcode",
       },
       mimo: {
         label: "MiMo Code",
@@ -746,7 +701,7 @@ describe("JSON agent catalog and setup (Iteration 2)", () => {
     expect(agentExecutable("devin")).toBeNull();
     expect(agentExecutable("claude")).toBe("claude");
     expect(agentExecutable("codex")).toBe("codex");
-    expect(agentExecutable("pi")).toBe("pi");
+    expect(agentExecutable("commandcode")).toBe("commandcode");
   });
 
   it("expands all three markers with platform path APIs", () => {
@@ -791,7 +746,10 @@ describe("JSON agent catalog and setup (Iteration 2)", () => {
 
   it("parses selections, expands all, deduplicates, and reports unknown IDs", () => {
     expect(parseAgentSelection("all")).toEqual({ ok: true, ids: AGENT_IDS });
-    expect(parseAgentSelection("pi,cursor,cursor")).toEqual({ ok: true, ids: ["cursor", "pi"] });
+    expect(parseAgentSelection("commandcode,cursor,cursor")).toEqual({
+      ok: true,
+      ids: ["cursor", "commandcode"],
+    });
     expect(parseAgentSelection("nope,cursor")).toEqual({
       ok: false,
       unknown: ["nope"],
@@ -956,11 +914,11 @@ describe("JSON agent catalog and setup (Iteration 2)", () => {
     await handleSetupCommand({
       "--home": home,
       "--project": project,
-      "--agent": "cursor,pi",
+      "--agent": "cursor,commandcode",
     });
     expect(process.exitCode).toBe(0);
     expect(fs.existsSync(path.join(project, ".cursor", "mcp.json"))).toBe(true);
-    expect(fs.existsSync(path.join(project, ".pi", "mcp.json"))).toBe(true);
+    expect(fs.existsSync(path.join(project, ".mcp.json"))).toBe(true);
     expect(fs.existsSync(path.join(home, ".muninn", "mcp.json"))).toBe(true);
     expect(loggedText()).toContain("Outcome: written");
 
@@ -1043,14 +1001,14 @@ describe("JSON agent catalog and setup (Iteration 2)", () => {
       "--home": home,
       "--project": project,
       "--dry-run": true,
-      "--agent": "pi",
+      "--agent": "commandcode",
       "--no-portable": true,
     });
 
     expect(fs.readFileSync(configPath)).toEqual(beforeBytes);
     expect(fs.statSync(configPath).mtimeMs).toBe(beforeStat.mtimeMs);
     expect(fs.readdirSync(path.dirname(configPath)).sort()).toEqual(beforeEntries);
-    expect(fs.existsSync(path.join(project, ".pi"))).toBe(false);
+    expect(fs.existsSync(path.join(project, ".mcp.json"))).toBe(false);
   });
 
   it("installs Codex TOML instead of deferring it", async () => {
@@ -1141,9 +1099,9 @@ describe("JSON agent catalog and setup (Iteration 2)", () => {
   });
 
   it("normalizes selections case-insensitively and deduplicates unknown IDs", () => {
-    expect(parseAgentSelection(" CURSOR, ,pi ")).toEqual({
+    expect(parseAgentSelection(" CURSOR, ,commandcode ")).toEqual({
       ok: true,
-      ids: ["cursor", "pi"],
+      ids: ["cursor", "commandcode"],
     });
     expect(parseAgentSelection("all, cursor")).toEqual({ ok: true, ids: AGENT_IDS });
     expect(parseAgentSelection("nope,NOPE")).toEqual({
@@ -1327,15 +1285,15 @@ describe("JSON agent catalog and setup (Iteration 2)", () => {
     });
     expect(fs.readFileSync(configPath, "utf8")).toBe(original);
 
-    const absentPath = path.join(project, ".pi", "mcp.json");
+    const absentPath = path.join(project, ".mcp.json");
     const absent = setupJsonTarget({
-      target: AGENT_REGISTRY.pi,
+      target: AGENT_REGISTRY.commandcode,
       path: absentPath,
       projectPath: project,
       dryRun: true,
     });
     expect(absent.outcome).toBe("written");
-    expect(fs.existsSync(path.join(project, ".pi"))).toBe(false);
+    expect(fs.existsSync(path.join(project, ".mcp.json"))).toBe(false);
   });
 
   it("reports an atomic JSON write failure without leaving a temporary file", () => {
@@ -1374,14 +1332,14 @@ describe("JSON agent catalog and setup (Iteration 2)", () => {
       "--home": home,
       "--project": project,
       "--status": true,
-      "--agent": "cursor,pi",
+      "--agent": "cursor,commandcode",
     });
     expect(process.exitCode).toBe(1);
     const text = loggedText();
     expect(text).toContain("Cursor (cursor)");
-    expect(text).toContain("Pi coding agent (pi)");
+    expect(text).toContain("Command Code (commandcode)");
     expect(text).toContain(cursorPath);
-    expect(text).toContain(path.join(home, ".pi", "agent", "mcp.json"));
+    expect(text).toContain(path.join(home, ".commandcode", "mcp.json"));
     expect(text).toContain("State:   malformed");
     expect(text).toContain("State:   absent");
     expect(text).toContain("Portable MCP configuration");
@@ -1483,17 +1441,17 @@ describe("JSON agent catalog and setup (Iteration 2)", () => {
       path: cursorConfig,
       projectPath: project,
     });
-    const piConfig = path.join(project, ".pi", "mcp.json");
-    fs.mkdirSync(path.dirname(piConfig), { recursive: true });
+    const commandcodeConfig = path.join(project, ".mcp.json");
+    fs.mkdirSync(path.dirname(commandcodeConfig), { recursive: true });
     const conflictBytes = JSON.stringify({
       mcpServers: { muninn: { command: "other", args: [] } },
     });
-    fs.writeFileSync(piConfig, conflictBytes);
+    fs.writeFileSync(commandcodeConfig, conflictBytes);
 
     await handleSetupCommand({
       "--home": home,
       "--project": project,
-      "--agent": "cursor,pi",
+      "--agent": "cursor,commandcode",
       "--no-portable": true,
     });
 
@@ -1502,10 +1460,10 @@ describe("JSON agent catalog and setup (Iteration 2)", () => {
     expect(text).toContain("Cursor (cursor)");
     expect(text).toContain(cursorConfig);
     expect(text).toContain("Outcome: present");
-    expect(text).toContain("Pi coding agent (pi)");
-    expect(text).toContain(piConfig);
+    expect(text).toContain("Command Code (commandcode)");
+    expect(text).toContain(commandcodeConfig);
     expect(text).toContain("Outcome: skipped");
-    expect(fs.readFileSync(piConfig, "utf8")).toBe(conflictBytes);
+    expect(fs.readFileSync(commandcodeConfig, "utf8")).toBe(conflictBytes);
   });
 
   it("expands --agent all in dry-run without touching the home or project trees", async () => {
@@ -1528,9 +1486,9 @@ describe("JSON agent catalog and setup (Iteration 2)", () => {
   });
 
   it("parses --flag=value forms and routes version and help without side effects", async () => {
-    const parsed = parseArgs(["--home=/tmp/muninn-home", "--agent=cursor,pi", "setup"]);
+    const parsed = parseArgs(["--home=/tmp/muninn-home", "--agent=cursor,commandcode", "setup"]);
     expect(parsed["--home"]).toBe("/tmp/muninn-home");
-    expect(parsed["--agent"]).toBe("cursor,pi");
+    expect(parsed["--agent"]).toBe("cursor,commandcode");
     expect(parsed._command).toBe("setup");
 
     await main(["--version"]);
@@ -1954,12 +1912,12 @@ describe("marked agent rules setup (Iteration 4)", () => {
     await handleSetupCommand({
       "--home": home,
       "--project": project,
-      "--agent": "cursor,pi",
+      "--agent": "cursor,commandcode",
       "--no-portable": true,
     });
 
     expect(process.exitCode).toBe(0);
-    for (const rulesPath of [rulesPathFor("cursor"), rulesPathFor("pi")]) {
+    for (const rulesPath of [rulesPathFor("cursor"), rulesPathFor("commandcode")]) {
       const content = fs.readFileSync(rulesPath, "utf8");
       expect(content).toContain(MUNINN_RULES_START);
       expect(content).toContain(MUNINN_RULES_END);
@@ -2112,17 +2070,17 @@ describe("marked agent rules setup (Iteration 4)", () => {
       "after\n";
     fs.writeFileSync(rulesPath, original);
 
-    const staleStatus = getRulesTargetStatus({ path: rulesPath, agents: ["pi"], projectPath: project });
+    const staleStatus = getRulesTargetStatus({ path: rulesPath, agents: ["commandcode"], projectPath: project });
     expect(staleStatus.state).toBe("stale");
 
-    const stale = setupRulesTarget({ path: rulesPath, agents: ["pi"], projectPath: project });
+    const stale = setupRulesTarget({ path: rulesPath, agents: ["commandcode"], projectPath: project });
     expect(stale.outcome).toBe("stale");
     expect(stale.changed).toBe(false);
     expect(fs.readFileSync(rulesPath, "utf8")).toBe(original);
 
     const forced = setupRulesTarget({
       path: rulesPath,
-      agents: ["pi"],
+      agents: ["commandcode"],
       projectPath: project,
       force: true,
     });
@@ -2258,12 +2216,12 @@ describe("marked agent rules setup (Iteration 4)", () => {
 
   it("aggregates rules status errors and continues inspecting all selected rules", async () => {
     fs.mkdirSync(rulesPathFor("cursor"), { recursive: true });
-    fs.writeFileSync(rulesPathFor("pi"), `${MUNINN_RULES_START}\nunmatched\n`);
+    fs.writeFileSync(rulesPathFor("commandcode"), `${MUNINN_RULES_START}\nunmatched\n`);
 
     await handleSetupCommand({
       "--home": home,
       "--project": project,
-      "--agent": "cursor,pi",
+      "--agent": "cursor,commandcode",
       "--no-portable": true,
       "--status": true,
     });
@@ -2272,8 +2230,8 @@ describe("marked agent rules setup (Iteration 4)", () => {
     const text = loggedText();
     expect(text).toContain("Muninn rules (cursor)");
     expect(text).toContain(rulesPathFor("cursor"));
-    expect(text).toContain("Muninn rules (pi)");
-    expect(text).toContain(rulesPathFor("pi"));
+    expect(text).toContain("Muninn rules (commandcode)");
+    expect(text).toContain(rulesPathFor("commandcode"));
     expect(text).toContain("State:   malformed");
   });
 
@@ -2285,7 +2243,7 @@ describe("marked agent rules setup (Iteration 4)", () => {
       await handleSetupCommand({
         "--home": home,
         "--project": project,
-        "--agent": "pi",
+        "--agent": "commandcode",
         "--no-portable": true,
       });
     } finally {
@@ -2296,9 +2254,9 @@ describe("marked agent rules setup (Iteration 4)", () => {
 
     expect(process.exitCode).toBe(0);
     expect(loggedText()).toContain("not installed");
-    expect(loggedText()).toContain('binary "pi"');
-    expect(fs.existsSync(path.join(project, ".pi", "mcp.json"))).toBe(true);
-    expect(fs.existsSync(rulesPathFor("pi"))).toBe(true);
+    expect(loggedText()).toContain('binary "commandcode"');
+    expect(fs.existsSync(path.join(project, ".mcp.json"))).toBe(true);
+    expect(fs.existsSync(rulesPathFor("commandcode"))).toBe(true);
   });
 
   it("does not warn about a missing binary for a target with no local executable", async () => {
@@ -2333,13 +2291,13 @@ describe("marked agent rules setup (Iteration 4)", () => {
     expect(report.outcome).toBe("written");
     expect(fs.statSync(path.join(project, ".cursorrules")).mode & 0o777).toBe(0o600);
 
-    const failedPath = path.join(project, "pi-rules", "AGENTS.md");
+    const failedPath = path.join(project, "commandcode-rules", "AGENTS.md");
     const renameSpy = vi.spyOn(fs, "renameSync").mockImplementationOnce(() => {
       throw new Error("rename denied");
     });
     let failed: ReturnType<typeof setupRulesTarget>;
     try {
-      failed = setupRulesTarget({ path: failedPath, agents: ["pi"], projectPath: project });
+      failed = setupRulesTarget({ path: failedPath, agents: ["commandcode"], projectPath: project });
     } finally {
       renameSpy.mockRestore();
     }
@@ -2399,12 +2357,12 @@ describe("marked agent rules setup (Iteration 4)", () => {
       "after\n";
     fs.writeFileSync(rulesPath, original);
 
-    const status = getRulesTargetStatus({ path: rulesPath, agents: ["pi"], projectPath: project });
+    const status = getRulesTargetStatus({ path: rulesPath, agents: ["commandcode"], projectPath: project });
     expect(status.state).toBe("stale");
 
     const report = setupRulesTarget({
       path: rulesPath,
-      agents: ["pi"],
+      agents: ["commandcode"],
       projectPath: project,
       force: true,
     });
@@ -2446,7 +2404,7 @@ describe("marked agent rules setup (Iteration 4)", () => {
 
     const report = setupRulesTarget({
       path: rulesPath,
-      agents: ["pi"],
+      agents: ["commandcode"],
       projectPath: project,
       force: true,
       dryRun: true,
@@ -2482,13 +2440,13 @@ describe("marked agent rules setup (Iteration 4)", () => {
       fs.symlinkSync(outside, path.join(project, "shared"));
       const rulesPath = path.join(project, "shared", "AGENTS.md");
 
-      const status = getRulesTargetStatus({ path: rulesPath, agents: ["pi"], projectPath: project });
+      const status = getRulesTargetStatus({ path: rulesPath, agents: ["commandcode"], projectPath: project });
       expect(status.state).toBe("malformed");
       expect(status.error?.toLowerCase()).toContain("outside the project root");
 
       const report = setupRulesTarget({
         path: rulesPath,
-        agents: ["pi"],
+        agents: ["commandcode"],
         projectPath: project,
         force: true,
       });
@@ -2515,7 +2473,7 @@ describe("marked agent rules setup (Iteration 4)", () => {
       fs.writeFileSync(rulesPath, raw);
       const status = getRulesTargetStatus({
         path: rulesPath,
-        agents: ["pi"],
+        agents: ["commandcode"],
         projectPath: project,
       });
       expect(status.state, label).toBe("malformed");
@@ -2524,7 +2482,7 @@ describe("marked agent rules setup (Iteration 4)", () => {
 
       const report = setupRulesTarget({
         path: rulesPath,
-        agents: ["pi"],
+        agents: ["commandcode"],
         projectPath: project,
         force: true,
       });
@@ -2547,7 +2505,7 @@ describe("marked agent rules setup (Iteration 4)", () => {
     await handleSetupCommand({
       "--home": home,
       "--project": project,
-      "--agent": "pi",
+      "--agent": "commandcode",
       "--no-portable": true,
       "--status": true,
     });
@@ -2575,7 +2533,7 @@ describe("marked agent rules setup (Iteration 4)", () => {
       await handleSetupCommand({
         "--home": home,
         "--project": project,
-        "--agent": "pi",
+        "--agent": "commandcode",
         "--no-portable": true,
         "--status": true,
       });
