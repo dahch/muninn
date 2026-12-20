@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Code graph call edges cover JS/TS binding patterns.** Tier A extraction now records calls inside
+  `const`/`let`/`var` initializers, local function aliases, callbacks passed as arguments,
+  object-literal method bindings and passed objects, renamed namespace/object destructuring, and
+  renamed or chained re-exports resolved to the original symbol across files. `INDEXER_VERSION`
+  moves to 4 so existing graphs re-index once.
+
 ### Changed
 
 - **README evidence adds when not to use Muninn.** The evidence section now states explicitly that

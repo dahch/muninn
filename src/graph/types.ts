@@ -60,6 +60,8 @@ export interface ExtractedEdge {
   src: string;
   kind: CodeEdgeKind;
   target: string;
+  /** Exported name for `exports` edges when it differs from the local target. */
+  alias?: string | null;
   /** Resolved relative file path when the extractor already knows it. */
   targetFile?: string | null;
   line?: number | null;

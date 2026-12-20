@@ -139,6 +139,322 @@ export function extractTypeScript(
     );
   }
 
+  interface ValueBinding {
+    name: string;
+    targetFile?: string | null;
+  }
+
+  interface Scope {
+    values: Map<string, ValueBinding>;
+    objects: Map<string, Map<string, ValueBinding>>;
+    namespaces: Map<string, string | null>;
+  }
+
+  const scopes: Scope[] = [
+    { values: new Map(), objects: new Map(), namespaces: new Map() },
+  ];
+
+  function currentScope(): Scope {
+    return scopes[scopes.length - 1]!;
+  }
+
+  function pushScope(): void {
+    scopes.push({ values: new Map(), objects: new Map(), namespaces: new Map() });
+  }
+
+  function popScope(): void {
+    if (scopes.length > 1) scopes.pop();
+  }
+
+  function registerValue(name: string, binding: ValueBinding): void {
+    const scope = currentScope();
+    scope.objects.delete(name);
+    scope.namespaces.delete(name);
+    scope.values.set(name, binding);
+  }
+
+  function registerObject(name: string, properties: Map<string, ValueBinding>): void {
+    const scope = currentScope();
+    scope.values.delete(name);
+    scope.namespaces.delete(name);
+    scope.objects.set(name, properties);
+  }
+
+  function registerNamespace(name: string, targetFile: string | null): void {
+    const scope = currentScope();
+    scope.values.delete(name);
+    scope.objects.delete(name);
+    scope.namespaces.set(name, targetFile);
+  }
+
+  function lookupValue(name: string): ValueBinding | null {
+    for (let index = scopes.length - 1; index >= 0; index--) {
+      const scope = scopes[index]!;
+      if (scope.objects.has(name) || scope.namespaces.has(name)) return null;
+      const binding = scope.values.get(name);
+      if (binding) return binding;
+    }
+    return null;
+  }
+
+  function lookupObject(name: string): Map<string, ValueBinding> | null {
+    for (let index = scopes.length - 1; index >= 0; index--) {
+      const scope = scopes[index]!;
+      if (scope.values.has(name) || scope.namespaces.has(name)) return null;
+      const object = scope.objects.get(name);
+      if (object) return object;
+    }
+    return null;
+  }
+
+  function lookupNamespace(name: string): string | null | undefined {
+    for (let index = scopes.length - 1; index >= 0; index--) {
+      const scope = scopes[index]!;
+      if (scope.values.has(name) || scope.objects.has(name)) return undefined;
+      if (scope.namespaces.has(name)) return scope.namespaces.get(name);
+    }
+    return undefined;
+  }
+
+  function unwrapExpression(expression: ts.Expression): ts.Expression {
+    let current = expression;
+    while (
+      ts.isParenthesizedExpression(current) ||
+      ts.isAsExpression(current) ||
+      ts.isNonNullExpression(current) ||
+      ts.isTypeAssertionExpression(current) ||
+      ts.isSatisfiesExpression(current)
+    ) {
+      current = current.expression;
+    }
+    return current;
+  }
+
+  function propertyNameText(name: ts.PropertyName): string | null {
+    if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) {
+      return name.text;
+    }
+    if (ts.isComputedPropertyName(name)) {
+      const value = unwrapExpression(name.expression);
+      if (ts.isStringLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value)) {
+        return value.text;
+      }
+    }
+    return null;
+  }
+
+  function staticElementName(expression: ts.Expression): string | null {
+    const value = unwrapExpression(expression);
+    if (
+      ts.isStringLiteral(value) ||
+      ts.isNoSubstitutionTemplateLiteral(value) ||
+      ts.isNumericLiteral(value)
+    ) {
+      return value.text;
+    }
+    return null;
+  }
+
+  function resolvePropertyBinding(
+    base: ts.Expression,
+    name: string
+  ): ValueBinding | null {
+    const unwrapped = unwrapExpression(base);
+    if (!ts.isIdentifier(unwrapped)) return null;
+    const object = lookupObject(unwrapped.text);
+    if (object) return object.get(name) ?? null;
+    const namespaceFile = lookupNamespace(unwrapped.text);
+    if (namespaceFile !== undefined) return { name, targetFile: namespaceFile };
+    return null;
+  }
+
+  function resolveValueExpression(expression: ts.Expression): ValueBinding | null {
+    const expr = unwrapExpression(expression);
+    if (ts.isIdentifier(expr)) return lookupValue(expr.text);
+    if (ts.isPropertyAccessExpression(expr)) {
+      return resolvePropertyBinding(expr.expression, expr.name.text);
+    }
+    if (ts.isElementAccessExpression(expr)) {
+      const name = staticElementName(expr.argumentExpression);
+      if (name) return resolvePropertyBinding(expr.expression, name);
+    }
+    return null;
+  }
+
+  function collectObjectLiteral(
+    literal: ts.ObjectLiteralExpression
+  ): Map<string, ValueBinding> | null {
+    const properties = new Map<string, ValueBinding>();
+    for (const property of literal.properties) {
+      if (ts.isPropertyAssignment(property)) {
+        const name = propertyNameText(property.name);
+        if (!name) continue;
+        const binding = resolveValueExpression(property.initializer);
+        if (binding) properties.set(name, binding);
+      } else if (ts.isShorthandPropertyAssignment(property)) {
+        const binding = lookupValue(property.name.text);
+        if (binding) properties.set(property.name.text, binding);
+      } else if (ts.isSpreadAssignment(property)) {
+        const spread = resolveObjectExpression(property.expression);
+        if (spread) {
+          for (const [key, binding] of spread) properties.set(key, binding);
+        }
+      }
+    }
+    return properties.size > 0 ? properties : null;
+  }
+
+  function resolveObjectExpression(
+    expression: ts.Expression
+  ): Map<string, ValueBinding> | null {
+    const expr = unwrapExpression(expression);
+    if (ts.isObjectLiteralExpression(expr)) return collectObjectLiteral(expr);
+    if (ts.isIdentifier(expr)) {
+      const object = lookupObject(expr.text);
+      if (object) return new Map(object);
+    }
+    return null;
+  }
+
+  type DestructuringSource =
+    | { kind: "namespace"; targetFile: string | null }
+    | { kind: "object"; properties: Map<string, ValueBinding> };
+
+  function resolveDestructuringSource(
+    expression: ts.Expression
+  ): DestructuringSource | null {
+    const expr = unwrapExpression(expression);
+    if (ts.isIdentifier(expr)) {
+      const namespaceFile = lookupNamespace(expr.text);
+      if (namespaceFile !== undefined) {
+        return { kind: "namespace", targetFile: namespaceFile };
+      }
+      const object = lookupObject(expr.text);
+      if (object) return { kind: "object", properties: object };
+      return null;
+    }
+    if (ts.isObjectLiteralExpression(expr)) {
+      const properties = collectObjectLiteral(expr);
+      if (properties) return { kind: "object", properties };
+    }
+    return null;
+  }
+
+  function analyzeVariableDeclaration(declaration: ts.VariableDeclaration): void {
+    const initializer = declaration.initializer;
+    if (!initializer) return;
+    if (ts.isIdentifier(declaration.name)) {
+      const binding = resolveValueExpression(initializer);
+      if (binding) {
+        registerValue(declaration.name.text, binding);
+        return;
+      }
+      const object = resolveObjectExpression(initializer);
+      if (object) registerObject(declaration.name.text, object);
+      return;
+    }
+    if (ts.isObjectBindingPattern(declaration.name)) {
+      const source = resolveDestructuringSource(initializer);
+      if (!source) return;
+      for (const element of declaration.name.elements) {
+        if (element.dotDotDotToken) continue;
+        if (!ts.isIdentifier(element.name)) continue;
+        const propertyName = element.propertyName
+          ? propertyNameText(element.propertyName) ?? element.name.text
+          : element.name.text;
+        let binding: ValueBinding | null = null;
+        if (source.kind === "namespace") {
+          binding = { name: propertyName, targetFile: source.targetFile };
+        } else {
+          binding = source.properties.get(propertyName) ?? null;
+        }
+        if (binding) registerValue(element.name.text, binding);
+      }
+    }
+  }
+
+  function registerImportBindings(node: ts.ImportDeclaration): void {
+    if (!ts.isStringLiteral(node.moduleSpecifier)) return;
+    const targetFile = resolveRelativeSpecifier(filePath, node.moduleSpecifier.text);
+    const clause = node.importClause;
+    if (!clause || clause.isTypeOnly) return;
+    if (clause.name) {
+      registerValue(clause.name.text, {
+        name: clause.name.text,
+        ...(targetFile ? { targetFile } : {}),
+      });
+    }
+    const bindings = clause.namedBindings;
+    if (!bindings) return;
+    if (ts.isNamespaceImport(bindings)) {
+      registerNamespace(bindings.name.text, targetFile);
+      return;
+    }
+    if (ts.isNamedImports(bindings)) {
+      for (const element of bindings.elements) {
+        if (element.isTypeOnly) continue;
+        const imported = element.propertyName?.text ?? element.name.text;
+        registerValue(element.name.text, {
+          name: imported,
+          ...(targetFile ? { targetFile } : {}),
+        });
+      }
+    }
+  }
+
+  function calleeBinding(expression: ts.Expression): ValueBinding | null {
+    const expr = unwrapExpression(expression);
+    if (ts.isIdentifier(expr)) {
+      if (TS_CALL_KEYWORDS.has(expr.text)) return null;
+      return lookupValue(expr.text) ?? { name: expr.text };
+    }
+    if (ts.isPropertyAccessExpression(expr)) {
+      const name = expr.name.text;
+      if (TS_CALL_KEYWORDS.has(name)) return null;
+      const resolved = resolvePropertyBinding(expr.expression, name);
+      return resolved ?? { name };
+    }
+    if (ts.isElementAccessExpression(expr)) {
+      const name = staticElementName(expr.argumentExpression);
+      if (!name || TS_CALL_KEYWORDS.has(name)) return null;
+      const resolved = resolvePropertyBinding(expr.expression, name);
+      return resolved ?? { name };
+    }
+    return null;
+  }
+
+  function referenceBindings(expression: ts.Expression): ValueBinding[] {
+    const expr = unwrapExpression(expression);
+    if (ts.isIdentifier(expr)) {
+      const binding = lookupValue(expr.text);
+      if (binding) return [binding];
+      const object = lookupObject(expr.text);
+      if (object) return [...object.values()];
+      return [];
+    }
+    if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) {
+      const binding = resolveValueExpression(expr);
+      return binding ? [binding] : [];
+    }
+    if (ts.isObjectLiteralExpression(expr)) {
+      const object = collectObjectLiteral(expr);
+      return object ? [...object.values()] : [];
+    }
+    return [];
+  }
+
+  function addCallEdge(src: string, target: ValueBinding, line: number): void {
+    if (edges.length >= MAX_EDGES_PER_FILE) return;
+    edges.push({
+      src,
+      kind: "calls",
+      target: target.name,
+      ...(target.targetFile ? { targetFile: target.targetFile } : {}),
+      line,
+      confidence: "heuristic",
+    });
+  }
+
   function recordImport(moduleSpecifier: string, names: string[], line: number): void {
     const targetFile = resolveRelativeSpecifier(filePath, moduleSpecifier);
     edges.push({
@@ -170,15 +486,49 @@ export function extractTypeScript(
       }
       if (node.importClause?.name) names.push(node.importClause.name.text);
       recordImport(node.moduleSpecifier.text, names, lineOf(node.getStart(sourceFile)));
+      registerImportBindings(node);
       return;
     }
 
-    if (
-      ts.isExportDeclaration(node) &&
-      node.moduleSpecifier &&
-      ts.isStringLiteral(node.moduleSpecifier)
-    ) {
-      recordImport(node.moduleSpecifier.text, [], lineOf(node.getStart(sourceFile)));
+    if (ts.isExportDeclaration(node)) {
+      const line = lineOf(node.getStart(sourceFile));
+      const moduleSpecifier =
+        node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)
+          ? node.moduleSpecifier.text
+          : null;
+      const targetFile = moduleSpecifier
+        ? resolveRelativeSpecifier(filePath, moduleSpecifier)
+        : null;
+      if (moduleSpecifier) {
+        recordImport(moduleSpecifier, [], line);
+      }
+      if (node.exportClause && ts.isNamedExports(node.exportClause)) {
+        for (const element of node.exportClause.elements) {
+          if (element.isTypeOnly || node.isTypeOnly) continue;
+          const exportedName = element.name.text;
+          const originalName = element.propertyName?.text ?? element.name.text;
+          if (originalName === "default") continue;
+          let target = originalName;
+          let exportFile: string | null | undefined = targetFile ?? undefined;
+          if (!moduleSpecifier) {
+            const binding = lookupValue(originalName);
+            if (binding) {
+              target = binding.name;
+              exportFile = binding.targetFile ?? undefined;
+            }
+          }
+          const edge: ExtractedEdge = {
+            src: filePath,
+            kind: "exports",
+            target,
+            alias: exportedName,
+            line,
+            confidence: exportFile ? "exact" : "heuristic",
+          };
+          if (exportFile) edge.targetFile = exportFile;
+          edges.push(edge);
+        }
+      }
       return;
     }
 
@@ -190,27 +540,37 @@ export function extractTypeScript(
         null,
         isExportedNode(node)
       );
+      registerValue(node.name.text, { name: node.name.text });
+      pushScope();
       ts.forEachChild(node, (child) => visit(child, qualified));
+      popScope();
       return;
     }
 
     if (ts.isVariableStatement(node)) {
+      const exported = isExportedNode(node);
       for (const declaration of node.declarationList.declarations) {
+        const initializer = declaration.initializer;
         if (
           ts.isIdentifier(declaration.name) &&
-          declaration.initializer &&
-          (ts.isArrowFunction(declaration.initializer) ||
-            ts.isFunctionExpression(declaration.initializer))
+          initializer &&
+          (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))
         ) {
           const qualified = addSymbol(
-            declaration.initializer,
+            initializer,
             declaration.name.text,
             "function",
             null,
-            isExportedNode(node),
+            exported,
             declaration
           );
-          ts.forEachChild(declaration.initializer, (child) => visit(child, qualified));
+          registerValue(declaration.name.text, { name: declaration.name.text });
+          pushScope();
+          ts.forEachChild(initializer, (child) => visit(child, qualified));
+          popScope();
+        } else if (initializer) {
+          visit(initializer, current);
+          analyzeVariableDeclaration(declaration);
         }
       }
       return;
@@ -250,7 +610,9 @@ export function extractTypeScript(
             isExportedNode(node),
             member.name
           );
+          pushScope();
           ts.forEachChild(member, (child) => visit(child, methodQualified));
+          popScope();
         }
       }
       return;
@@ -289,22 +651,52 @@ export function extractTypeScript(
     }
 
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-      const expression = node.expression;
-      let name: string | null = null;
-      if (ts.isIdentifier(expression)) name = expression.text;
-      else if (ts.isPropertyAccessExpression(expression)) name = expression.name.text;
-      if (name && !TS_CALL_KEYWORDS.has(name) && symbols.length < MAX_SYMBOLS_PER_FILE) {
-        edges.push({
-          src: current ?? filePath,
-          kind: "calls",
-          target: name,
-          line: lineOf(node.getStart(sourceFile)),
-          confidence: "heuristic",
-        });
+      const src = current ?? filePath;
+      const target = calleeBinding(node.expression);
+      if (target) {
+        addCallEdge(src, target, lineOf(node.getStart(sourceFile)));
+      }
+      const seen = new Set<string>();
+      if (target) seen.add(`${target.name}\u0000${target.targetFile ?? ""}`);
+      for (const argument of node.arguments ?? []) {
+        for (const binding of referenceBindings(argument)) {
+          const key = `${binding.name}\u0000${binding.targetFile ?? ""}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          addCallEdge(src, binding, lineOf(argument.getStart(sourceFile)));
+        }
       }
     }
 
     ts.forEachChild(node, (child) => visit(child, current));
+  }
+
+  for (const statement of sourceFile.statements) {
+    if (ts.isImportDeclaration(statement)) registerImportBindings(statement);
+  }
+  for (const statement of sourceFile.statements) {
+    if (ts.isFunctionDeclaration(statement) && statement.name) {
+      registerValue(statement.name.text, { name: statement.name.text });
+    } else if (ts.isClassDeclaration(statement) && statement.name) {
+      registerValue(statement.name.text, { name: statement.name.text });
+    } else if (ts.isVariableStatement(statement)) {
+      for (const declaration of statement.declarationList.declarations) {
+        if (
+          ts.isIdentifier(declaration.name) &&
+          declaration.initializer &&
+          (ts.isArrowFunction(declaration.initializer) ||
+            ts.isFunctionExpression(declaration.initializer))
+        ) {
+          registerValue(declaration.name.text, { name: declaration.name.text });
+        }
+      }
+    }
+  }
+  for (const statement of sourceFile.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      analyzeVariableDeclaration(declaration);
+    }
   }
 
   visit(sourceFile, null);

@@ -33,7 +33,7 @@ import type {
   IndexSummary,
 } from "./types.js";
 
-export const INDEXER_VERSION = 3;
+export const INDEXER_VERSION = 4;
 
 const SOURCE_EXTENSION_CANDIDATES = [
   "",
@@ -688,10 +688,148 @@ export async function indexProject(
     }
 
     // 3. Resolve the raw edges of every changed file.
+    const exportAliases = new Map<string, string>();
+    const existingExports = db
+      .prepare<
+        [string],
+        { src_id: string | null; dst_id: string | null; target_name: string | null }
+      >(
+        `SELECT e.src_id, e.dst_id, e.target_name
+         FROM code_edges e
+         JOIN code_symbols s ON s.id = e.dst_id
+         WHERE e.project_id = ? AND e.kind = 'exports'`
+      )
+      .all(projectId);
+    for (const row of existingExports) {
+      if (row.src_id && row.dst_id && row.target_name) {
+        exportAliases.set(`${row.src_id}\u0000${row.target_name}`, row.dst_id);
+      }
+    }
+
+    const lookupImportedSymbol = (fileId: string, name: string): string | null => {
+      const direct = symbolByFileAndName.get(`${fileId}\u0000${name}`);
+      if (direct) return direct.id;
+      return exportAliases.get(`${fileId}\u0000${name}`) ?? null;
+    };
+
+    const resolveExportSymbol = (
+      raw: ExtractedEdge,
+      sourceFileId: string | null
+    ): string | null => {
+      if (raw.targetFile) {
+        const targetFileId = resolveCandidates(raw.targetFile, fileIdByPath);
+        if (!targetFileId) return null;
+        return lookupImportedSymbol(targetFileId, raw.target);
+      }
+      if (sourceFileId) {
+        const sameFile = symbolByFileAndName.get(
+          `${sourceFileId}\u0000${raw.target}`
+        );
+        if (sameFile) return sameFile.id;
+      }
+      const unique = uniqueSymbolByName.get(raw.target) ?? undefined;
+      return unique?.id ?? null;
+    };
+
+    interface PendingExport {
+      sourceFileId: string | null;
+      raw: ExtractedEdge;
+      srcId: string | null;
+      targetName: string;
+    }
+
+    const pendingExports: PendingExport[] = [];
     for (const entry of parsed) {
       const sourceFileId = fileIdByPath.get(entry.relativePath) ?? null;
       for (const raw of entry.extracted.edges) {
-        if (raw.kind === "contains") continue;
+        if (raw.kind !== "exports") continue;
+        const srcId =
+          raw.src === entry.relativePath
+            ? sourceFileId
+            : symbolIdByQualified.get(raw.src) ?? sourceFileId;
+        pendingExports.push({
+          sourceFileId,
+          raw,
+          srcId,
+          targetName: raw.alias ?? raw.target,
+        });
+      }
+    }
+
+    const insertResolvedEdge = (
+      source: PendingExport,
+      dstId: string | null,
+      resolution: EdgeResolution,
+      confidence: EdgeConfidence
+    ): void => {
+      insertEdge.run(
+        edgeId(
+          projectId,
+          source.srcId,
+          dstId,
+          "exports",
+          source.raw.line ?? null,
+          source.targetName
+        ),
+        projectId,
+        source.srcId,
+        dstId,
+        "exports",
+        source.raw.line ?? null,
+        confidence,
+        resolution,
+        source.targetName
+      );
+      edgeCount += 1;
+    };
+
+    let unresolvedExports = pendingExports;
+    for (let pass = 0; pass <= pendingExports.length; pass++) {
+      const remaining: PendingExport[] = [];
+      let resolvedThisPass = 0;
+      for (const pending of unresolvedExports) {
+        const symbolId = resolveExportSymbol(pending.raw, pending.sourceFileId);
+        if (!symbolId) {
+          remaining.push(pending);
+          continue;
+        }
+        if (pending.sourceFileId) {
+          exportAliases.set(
+            `${pending.sourceFileId}\u0000${pending.targetName}`,
+            symbolId
+          );
+        }
+        const confidence =
+          pending.raw.confidence ?? (pending.raw.targetFile ? "exact" : "heuristic");
+        insertResolvedEdge(pending, symbolId, "resolved", confidence);
+        resolvedThisPass += 1;
+      }
+      unresolvedExports = remaining;
+      if (resolvedThisPass === 0) break;
+    }
+    for (const pending of unresolvedExports) {
+      let dstId: string | null = null;
+      let resolution: EdgeResolution = "unresolved";
+      if (pending.raw.targetFile) {
+        const targetFileId = resolveCandidates(pending.raw.targetFile, fileIdByPath);
+        if (targetFileId) {
+          dstId = targetFileId;
+          resolution = "resolved";
+        } else {
+          resolution = "external";
+        }
+      } else if (uniqueSymbolByName.has(pending.raw.target)) {
+        resolution = "ambiguous";
+      }
+      const confidence =
+        pending.raw.confidence ?? (pending.raw.targetFile ? "exact" : "heuristic");
+      insertResolvedEdge(pending, dstId, resolution, confidence);
+    }
+
+    for (const entry of parsed) {
+      const sourceFileId = fileIdByPath.get(entry.relativePath) ?? null;
+      for (const raw of entry.extracted.edges) {
+        if (raw.kind === "contains" || raw.kind === "exports") continue;
         let srcId: string | null = null;
         if (raw.src === entry.relativePath) srcId = sourceFileId;
         else srcId = symbolIdByQualified.get(raw.src) ?? sourceFileId;
@@ -700,7 +838,20 @@ export async function indexProject(
         let resolution: EdgeResolution = "unresolved";
         let confidence: EdgeConfidence = raw.confidence ?? "heuristic";
 
-        if (raw.targetFile) {
+        let moduleCallHandled = false;
+        if (raw.kind === "calls" && raw.targetFile) {
+          const targetFileId = resolveCandidates(raw.targetFile, fileIdByPath);
+          if (targetFileId) {
+            moduleCallHandled = true;
+            const imported = lookupImportedSymbol(targetFileId, raw.target);
+            if (imported) {
+              dstId = imported;
+              resolution = "resolved";
+            }
+            confidence = raw.confidence ?? "heuristic";
+          }
+        }
+        if (!moduleCallHandled && raw.targetFile) {
           dstId = resolveCandidates(raw.targetFile, fileIdByPath);
           if (dstId) {
             resolution = "resolved";
@@ -709,7 +860,13 @@ export async function indexProject(
             resolution = "external";
           }
         }
-        if (!dstId && (raw.kind === "calls" || raw.kind === "references" || raw.kind === "extends" || raw.kind === "implements")) {
+        if (
+          !dstId &&
+          (raw.kind === "calls" ||
+            raw.kind === "references" ||
+            raw.kind === "extends" ||
+            raw.kind === "implements")
+        ) {
           const sameFile = sourceFileId
             ? symbolByFileAndName.get(`${sourceFileId}\u0000${raw.target}`)
             : undefined;
