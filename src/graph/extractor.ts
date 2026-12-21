@@ -15,6 +15,7 @@ import {
   isTestFile,
 } from "./languages.js";
 import { collectDoc, makeBuilder, MAX_SIGNATURE } from "./extract-util.js";
+import { extractHeuristic } from "./heuristic.js";
 import {
   extractDockerfile,
   extractHcl,
@@ -31,6 +32,8 @@ import type {
 
 const MAX_SYMBOLS_PER_FILE = 4_000;
 const MAX_EDGES_PER_FILE = 4_000;
+
+export { extractHeuristic };
 
 // ---------------------------------------------------------------------------
 // Tier A — TypeScript / JavaScript
@@ -142,6 +145,7 @@ export function extractTypeScript(
   interface ValueBinding {
     name: string;
     targetFile?: string | null;
+    receiver?: string | null;
   }
 
   interface Scope {
@@ -402,6 +406,14 @@ export function extractTypeScript(
     }
   }
 
+  function receiverName(expression: ts.Expression): string {
+    const value = unwrapExpression(expression);
+    if (ts.isIdentifier(value)) return value.text;
+    if (value.kind === ts.SyntaxKind.ThisKeyword) return "this";
+    if (value.kind === ts.SyntaxKind.SuperKeyword) return "super";
+    return "?";
+  }
+
   function calleeBinding(expression: ts.Expression): ValueBinding | null {
     const expr = unwrapExpression(expression);
     if (ts.isIdentifier(expr)) {
@@ -412,13 +424,13 @@ export function extractTypeScript(
       const name = expr.name.text;
       if (TS_CALL_KEYWORDS.has(name)) return null;
       const resolved = resolvePropertyBinding(expr.expression, name);
-      return resolved ?? { name };
+      return resolved ?? { name, receiver: receiverName(expr.expression) };
     }
     if (ts.isElementAccessExpression(expr)) {
       const name = staticElementName(expr.argumentExpression);
       if (!name || TS_CALL_KEYWORDS.has(name)) return null;
       const resolved = resolvePropertyBinding(expr.expression, name);
-      return resolved ?? { name };
+      return resolved ?? { name, receiver: receiverName(expr.expression) };
     }
     return null;
   }
@@ -450,6 +462,7 @@ export function extractTypeScript(
       kind: "calls",
       target: target.name,
       ...(target.targetFile ? { targetFile: target.targetFile } : {}),
+      ...(target.receiver ? { receiver: target.receiver } : {}),
       line,
       confidence: "heuristic",
     });
@@ -700,274 +713,6 @@ export function extractTypeScript(
   }
 
   visit(sourceFile, null);
-
-  return {
-    path: normalizePath(filePath),
-    language,
-    symbols: symbols.slice(0, MAX_SYMBOLS_PER_FILE),
-    edges: edges.slice(0, MAX_EDGES_PER_FILE),
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Tier C — heuristic scan for every other language
-// ---------------------------------------------------------------------------
-
-const CALL_KEYWORDS = new Set([
-  "if",
-  "for",
-  "while",
-  "switch",
-  "catch",
-  "return",
-  "sizeof",
-  "typeof",
-  "new",
-  "delete",
-  "import",
-  "require",
-  "function",
-  "def",
-  "fn",
-  "func",
-  "class",
-  "struct",
-  "match",
-  "print",
-  "println",
-  "printf",
-  "echo",
-]);
-
-interface HeuristicPattern {
-  regex: RegExp;
-  kind: CodeSymbolKind;
-  nameGroup: number;
-  parentGroup?: number;
-  exported?: boolean;
-}
-
-function patternsFor(language: string): HeuristicPattern[] {
-  switch (language) {
-    case "python":
-      return [
-        { regex: /^(\s*)class\s+(\w+)/, kind: "class", nameGroup: 2 },
-        { regex: /^(\s*)(?:async\s+)?def\s+(\w+)\s*\(/, kind: "function", nameGroup: 2 },
-        { regex: /^(\s*)([A-Z][A-Z0-9_]{2,})\s*=/, kind: "constant", nameGroup: 2 },
-      ];
-    case "go":
-      return [
-        { regex: /^\s*func\s+(?:\([^)]*\)\s*)?(\w+)/, kind: "function", nameGroup: 1 },
-        { regex: /^\s*type\s+(\w+)\s+struct\b/, kind: "struct", nameGroup: 1 },
-        { regex: /^\s*type\s+(\w+)\s+interface\b/, kind: "interface", nameGroup: 1 },
-        { regex: /^\s*type\s+(\w+)\s+/, kind: "type", nameGroup: 1 },
-      ];
-    case "rust":
-      return [
-        { regex: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)/, kind: "function", nameGroup: 1 },
-        { regex: /^\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+(\w+)/, kind: "struct", nameGroup: 1 },
-        { regex: /^\s*(?:pub(?:\([^)]*\))?\s+)?enum\s+(\w+)/, kind: "enum", nameGroup: 1 },
-        { regex: /^\s*(?:pub(?:\([^)]*\))?\s+)?trait\s+(\w+)/, kind: "trait", nameGroup: 1 },
-        { regex: /^\s*(?:pub(?:\([^)]*\))?\s+)?type\s+(\w+)/, kind: "type", nameGroup: 1 },
-        { regex: /^\s*impl(?:<[^>]*>)?\s+(?:[\w:]+\s+for\s+)?(\w+)/, kind: "class", nameGroup: 1 },
-      ];
-    case "java":
-    case "kotlin":
-    case "scala":
-    case "csharp":
-    case "swift":
-    case "dart":
-      return [
-        { regex: /^\s*(?:public\s+|private\s+|protected\s+|internal\s+|open\s+|final\s+|abstract\s+)*(?:class|record|object)\s+(\w+)/, kind: "class", nameGroup: 1 },
-        { regex: /^\s*(?:public\s+|private\s+|protected\s+|internal\s+)*(?:interface|protocol)\s+(\w+)/, kind: "interface", nameGroup: 1 },
-        { regex: /^\s*(?:public\s+|private\s+|protected\s+|internal\s+)*enum(?:\s+class)?\s+(\w+)/, kind: "enum", nameGroup: 1 },
-        { regex: /^\s*(?:public\s+|private\s+|protected\s+|internal\s+|static\s+|final\s+|abstract\s+|async\s+|override\s+|suspend\s+|open\s+|external\s+|native\s+|sync\s+|mutating\s+)*[\w<>\[\],.?]+\s+(\w+)\s*\([^;]*\)\s*(?:[:{]|throws|=>)/, kind: "method", nameGroup: 1 },
-      ];
-    case "c":
-    case "cpp":
-      return [
-        { regex: /^\s*(?:typedef\s+)?(?:class|struct|union)\s+(\w+)/, kind: "struct", nameGroup: 1 },
-        { regex: /^\s*enum(?:\s+class)?\s+(\w+)/, kind: "enum", nameGroup: 1 },
-        { regex: /^\s*(?:[A-Za-z_][\w:<>,*&\s]*?)\s+(\w+)\s*\([^;]*\)\s*(?:const\s*)?\{/, kind: "function", nameGroup: 1 },
-        { regex: /^\s*#define\s+(\w+)/, kind: "macro", nameGroup: 1 },
-      ];
-    case "ruby":
-      return [
-        { regex: /^\s*class\s+(\w+(?:::\w+)*)/, kind: "class", nameGroup: 1 },
-        { regex: /^\s*module\s+(\w+)/, kind: "module", nameGroup: 1 },
-        { regex: /^\s*def\s+(?:self\.)?(\w+[?!=]?)/, kind: "method", nameGroup: 1 },
-      ];
-    case "php":
-      return [
-        { regex: /^\s*(?:abstract\s+|final\s+)?class\s+(\w+)/, kind: "class", nameGroup: 1 },
-        { regex: /^\s*interface\s+(\w+)/, kind: "interface", nameGroup: 1 },
-        { regex: /^\s*(?:public\s+|private\s+|protected\s+|static\s+)*function\s+(\w+)\s*\(/, kind: "function", nameGroup: 1 },
-      ];
-    case "lua":
-      return [
-        { regex: /^\s*(?:local\s+)?function\s+([\w.:]+)\s*\(/, kind: "function", nameGroup: 1 },
-      ];
-    case "shell":
-      return [
-        { regex: /^\s*(?:function\s+)?(\w+)\s*\(\)\s*\{/, kind: "function", nameGroup: 1 },
-      ];
-    case "sql":
-      return [
-        { regex: /^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|VIEW|FUNCTION|PROCEDURE)\s+(?:IF\s+NOT\s+EXISTS\s+)?([\w."`]+)/i, kind: "class", nameGroup: 1 },
-      ];
-    case "elixir":
-      return [
-        { regex: /^\s*defmodule\s+([\w.]+)/, kind: "module", nameGroup: 1 },
-        { regex: /^\s*defp?\s+(\w+[?!]?)/, kind: "function", nameGroup: 1 },
-      ];
-    default:
-      return [
-        { regex: /^\s*(?:export\s+)?(?:async\s+)?(?:function|def|fn|func)\s+(\w+)/, kind: "function", nameGroup: 1 },
-        { regex: /^\s*(?:export\s+)?(?:class|interface|struct|trait|enum|type)\s+(\w+)/, kind: "class", nameGroup: 1 },
-      ];
-  }
-}
-
-function resolveHeuristicImport(
-  filePath: string,
-  language: string,
-  rawLine: string,
-  specifier: string
-): string | null {
-  if (language === "python") {
-    const relative = rawLine.match(/^\s*from\s+(\.+)([\w.]*)\s+import/);
-    if (relative) {
-      let base = path.posix.dirname(filePath);
-      for (let index = 1; index < relative[1].length; index++) {
-        base = path.posix.dirname(base);
-      }
-      const modulePath = relative[2].replace(/\./g, "/");
-      return normalizePath(path.posix.join(base, modulePath));
-    }
-    const absolute = rawLine.match(/^\s*from\s+([\w.]+)\s+import/);
-    if (absolute) return absolute[1].replace(/\./g, "/");
-    const plain = rawLine.match(/^\s*import\s+([\w.]+)/);
-    if (plain) return plain[1].replace(/\./g, "/");
-  }
-  if (language === "ruby" && /require_relative/.test(rawLine)) {
-    return normalizePath(path.posix.join(path.posix.dirname(filePath), specifier));
-  }
-  return null;
-}
-
-const IMPORT_PATTERNS: RegExp[] = [
-  /^\s*#include\s+[<"]([^>"]+)[>"]/,
-  /^\s*import\s+(?:static\s+)?([\w.]+)(?:\.\*)?;?$/,
-  /^\s*from\s+([\w.]+)\s+import\s+/,
-  /^\s*import\s+"([^"]+)"/,
-  /^\s*use\s+([\w:]+)/,
-  /^\s*package\s+([\w.]+);?/,
-  /^\s*(?:require|require_relative)\s+['"]([^'"]+)['"]/,
-  /^\s*using\s+([\w.]+);/,
-];
-
-const CALL_REGEX = /\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g;
-
-export function extractHeuristic(filePath: string, sourceText: string): ExtractedFile {
-  const language = detectLanguage(filePath) ?? "unknown";
-  const rawLines = sourceText.split(/\r?\n/);
-  const symbols: ExtractedSymbol[] = [];
-  const edges: ExtractedEdge[] = [];
-  const { qualify } = makeBuilder(filePath);
-  const patterns = patternsFor(language);
-  // Enclosing symbol for call attribution. Heuristic languages have no AST, so
-  // the scope is the last symbol declared at an indentation level shallower than
-  // the current line; a line at the same or lower indentation ends it.
-  let classScope: string | null = null;
-  let classIndent = -1;
-  let scopeQualified: string | null = null;
-  let scopeIndent = -1;
-
-  for (let index = 0; index < rawLines.length; index++) {
-    if (symbols.length >= MAX_SYMBOLS_PER_FILE) break;
-    const rawLine = rawLines[index];
-    const lineNumber = index + 1;
-    if (rawLine.trim().length === 0) continue;
-
-    for (const pattern of IMPORT_PATTERNS) {
-      const match = rawLine.match(pattern);
-      if (match) {
-        edges.push({
-          src: filePath,
-          kind: "imports",
-          target: match[1],
-          targetFile: resolveHeuristicImport(filePath, language, rawLine, match[1]),
-          line: lineNumber,
-          confidence: "heuristic",
-        });
-        break;
-      }
-    }
-
-    const indent = rawLine.match(/^\s*/)?.[0].length ?? 0;
-    for (const pattern of patterns) {
-      const match = rawLine.match(pattern.regex);
-      if (!match) continue;
-      const name = match[pattern.nameGroup];
-      if (!name || CALL_KEYWORDS.has(name)) continue;
-      // Method patterns inside a class keep the class as parent.
-      let parentName: string | null = null;
-      if (pattern.kind === "method" && classScope && indent > classIndent) {
-        parentName = classScope;
-      }
-      const symbol: ExtractedSymbol = {
-        name,
-        kind: pattern.kind,
-        startLine: lineNumber,
-        endLine: lineNumber,
-        startCol: indent,
-        signature: rawLine.trim().slice(0, MAX_SIGNATURE),
-        doc: collectDoc(rawLines, lineNumber),
-        isExported: !rawLine.trim().startsWith("_") && !/\bprivate\b/.test(rawLine),
-        parentName,
-      };
-      symbol.qualified = qualify(symbol);
-      symbols.push(symbol);
-      edges.push({
-        src: filePath,
-        kind: "contains",
-        target: symbol.qualified,
-        targetFile: filePath,
-        line: lineNumber,
-        confidence: "heuristic",
-      });
-      if (pattern.kind === "class" || pattern.kind === "struct" || pattern.kind === "trait" || pattern.kind === "module") {
-        classScope = name;
-        classIndent = indent;
-      }
-      scopeQualified = symbol.qualified ?? null;
-      scopeIndent = indent;
-      break;
-    }
-
-    const isDefinitionLine = symbols.some((symbol) => symbol.startLine === lineNumber);
-    if (!isDefinitionLine && scopeQualified && indent <= scopeIndent) {
-      // A new statement at the declaration's indentation closes the previous
-      // function body.
-      scopeQualified = null;
-      scopeIndent = -1;
-    }
-    if (!isDefinitionLine) {
-      for (const match of rawLine.matchAll(CALL_REGEX)) {
-        const name = match[1];
-        if (CALL_KEYWORDS.has(name)) continue;
-        edges.push({
-          src: scopeQualified ?? filePath,
-          kind: "calls",
-          target: name,
-          line: lineNumber,
-          confidence: "heuristic",
-        });
-        if (edges.length >= MAX_EDGES_PER_FILE) break;
-      }
-    }
-    if (edges.length >= MAX_EDGES_PER_FILE) break;
-  }
 
   return {
     path: normalizePath(filePath),

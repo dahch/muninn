@@ -50,7 +50,7 @@ import {
   buildExplore,
   checkIndexFreshness,
   findImportCycles,
-  findSymbol,
+  lookupSymbol,
   getAffectedTests,
   getEdges,
   getFileImports,
@@ -907,16 +907,28 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
         };
       }
 
-      const symbol = findSymbol(db, projectId, input.symbol ?? "");
-      if (!symbol) {
+      const lookup = lookupSymbol(db, projectId, input.symbol ?? "");
+      if (!lookup.symbol) {
+        if (lookup.ambiguous.length > 0) {
+          return {
+            relation: input.relation,
+            found: false,
+            ambiguous: true,
+            symbol: input.symbol ?? null,
+            matches: lookup.ambiguous,
+            message: `Symbol "${input.symbol ?? ""}" is ambiguous in the code graph. Qualify it with a file or class.`,
+          };
+        }
         return {
           relation: input.relation,
           found: false,
           symbol: input.symbol ?? null,
+          suggestions: lookup.suggestions,
           message:
             "Symbol not found in the code graph. The index may be empty or stale: call muninn_project with action=index.",
         };
       }
+      const symbol = lookup.symbol;
       if (input.relation === "callers" || input.relation === "callees") {
         const edges = getEdges(db, projectId, symbol.id, input.relation === "callers" ? "incoming" : "outgoing", {
           kinds: ["calls", "references", "extends", "implements"],

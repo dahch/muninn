@@ -64,6 +64,8 @@ export interface ExtractedEdge {
   alias?: string | null;
   /** Resolved relative file path when the extractor already knows it. */
   targetFile?: string | null;
+  /** Explicit call receiver (`Algo` in `Algo.x()`, or `self`/`this`), when known. */
+  receiver?: string | null;
   line?: number | null;
   confidence?: EdgeConfidence;
 }

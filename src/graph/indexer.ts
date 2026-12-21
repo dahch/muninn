@@ -33,7 +33,7 @@ import type {
   IndexSummary,
 } from "./types.js";
 
-export const INDEXER_VERSION = 4;
+export const INDEXER_VERSION = 5;
 
 const SOURCE_EXTENSION_CANDIDATES = [
   "",
@@ -177,6 +177,10 @@ interface SymbolRow {
   name: string;
   qualified_name: string;
   kind: string;
+  start_line: number;
+  end_line: number;
+  language: string | null;
+  file_path: string;
 }
 
 function resolveCandidates(
@@ -672,19 +676,33 @@ export async function indexProject(
     const fileIdByPath = new Map(allFiles.map((file) => [file.path, file.id]));
     const allSymbols = db
       .prepare<[string], SymbolRow>(
-        `SELECT id, file_id, name, qualified_name, kind
-         FROM code_symbols WHERE project_id = ?`
+        `SELECT s.id, s.file_id, s.name, s.qualified_name, s.kind, s.start_line, s.end_line,
+                COALESCE(s.language, f.language) AS language, f.path AS file_path
+         FROM code_symbols s JOIN code_files f ON f.id = s.file_id
+         WHERE s.project_id = ?
+         ORDER BY s.qualified_name ASC`
       )
       .all(projectId);
     const symbolIdByQualified = new Map(allSymbols.map((row) => [row.qualified_name, row.id]));
+    const symbolById = new Map(allSymbols.map((row) => [row.id, row]));
     const symbolByFileAndName = new Map<string, SymbolRow>();
-    // `null` means the name exists in more than one place: ambiguous.
-    const uniqueSymbolByName = new Map<string, SymbolRow | null>();
+    const symbolsByFile = new Map<string, SymbolRow[]>();
+    const symbolsByLanguageAndName = new Map<string, Map<string, SymbolRow[]>>();
     for (const row of allSymbols) {
       const key = `${row.file_id}\u0000${row.name}`;
       if (!symbolByFileAndName.has(key)) symbolByFileAndName.set(key, row);
-      if (uniqueSymbolByName.has(row.name)) uniqueSymbolByName.set(row.name, null);
-      else uniqueSymbolByName.set(row.name, row);
+      const fileSymbols = symbolsByFile.get(row.file_id) ?? [];
+      fileSymbols.push(row);
+      symbolsByFile.set(row.file_id, fileSymbols);
+      const language = row.language ?? "unknown";
+      let byName = symbolsByLanguageAndName.get(language);
+      if (!byName) {
+        byName = new Map();
+        symbolsByLanguageAndName.set(language, byName);
+      }
+      const named = byName.get(row.name) ?? [];
+      named.push(row);
+      byName.set(row.name, named);
     }
 
     // 3. Resolve the raw edges of every changed file.
@@ -712,9 +730,121 @@ export async function indexProject(
       return exportAliases.get(`${fileId}\u0000${name}`) ?? null;
     };
 
+    const qualifiedSuffix = (row: SymbolRow): string => {
+      const separator = row.qualified_name.indexOf("::");
+      return separator >= 0
+        ? row.qualified_name.slice(separator + 2)
+        : row.qualified_name;
+    };
+
+    const classPrefixOf = (row: SymbolRow | null | undefined): string | null => {
+      if (!row) return null;
+      const suffix = qualifiedSuffix(row);
+      const dot = suffix.lastIndexOf(".");
+      return dot > 0 ? suffix.slice(0, dot) : null;
+    };
+
+    const receiverMatches = (receiver: string, row: SymbolRow): boolean => {
+      const suffix = qualifiedSuffix(row);
+      const dot = suffix.lastIndexOf(".");
+      if (dot <= 0) return false;
+      if (suffix.slice(dot + 1) !== row.name) return false;
+      const parent = suffix.slice(0, dot);
+      return parent === receiver || parent.endsWith(`.${receiver}`);
+    };
+
+    const enclosingSymbolForLine = (
+      fileId: string,
+      line: number | null
+    ): SymbolRow | null => {
+      if (line === null) return null;
+      let best: SymbolRow | null = null;
+      for (const row of symbolsByFile.get(fileId) ?? []) {
+        if (row.start_line > line || line > row.end_line) continue;
+        if (
+          !best ||
+          row.start_line > best.start_line ||
+          (row.start_line === best.start_line && row.end_line < best.end_line)
+        ) {
+          best = row;
+        }
+      }
+      return best;
+    };
+
+    const symbolsInLanguage = (language: string, name: string): SymbolRow[] =>
+      symbolsByLanguageAndName.get(language)?.get(name) ?? [];
+
+    const resolveByName = (
+      sourceLanguage: string,
+      sourceFileId: string | null,
+      target: string,
+      receiver: string | null | undefined,
+      sourceSymbol: SymbolRow | null
+    ): { dstId: string | null; resolution: EdgeResolution } => {
+      const candidates = symbolsInLanguage(sourceLanguage, target);
+      if (candidates.length === 0) {
+        return { dstId: null, resolution: "unresolved" };
+      }
+      if (receiver !== undefined && receiver !== null) {
+        const normalized = receiver.trim();
+        if (!normalized || normalized === "?") {
+          return { dstId: null, resolution: "unresolved" };
+        }
+        let matches: SymbolRow[];
+        if (
+          normalized === "self" ||
+          normalized === "Self" ||
+          normalized === "this" ||
+          normalized === "super"
+        ) {
+          const sourceClass = classPrefixOf(sourceSymbol);
+          const sameFile = sourceFileId
+            ? candidates.filter((row) => row.file_id === sourceFileId)
+            : [];
+          const classMatches = sourceClass
+            ? sameFile.filter((row) => classPrefixOf(row) === sourceClass)
+            : [];
+          matches = classMatches.length > 0 ? classMatches : sameFile;
+        } else {
+          matches = candidates.filter((row) => receiverMatches(normalized, row));
+          if (matches.length > 1 && sourceFileId) {
+            const sameFile = matches.filter((row) => row.file_id === sourceFileId);
+            if (sameFile.length > 0) matches = sameFile;
+          }
+        }
+        if (matches.length === 1) {
+          return { dstId: matches[0]!.id, resolution: "resolved" };
+        }
+        if (matches.length > 1) {
+          return { dstId: null, resolution: "ambiguous" };
+        }
+        return { dstId: null, resolution: "unresolved" };
+      }
+      if (sourceFileId) {
+        const sameFile = candidates.filter((row) => row.file_id === sourceFileId);
+        if (sameFile.length > 0) {
+          const sourceClass = classPrefixOf(sourceSymbol);
+          const classMatches = sourceClass
+            ? sameFile.filter((row) => classPrefixOf(row) === sourceClass)
+            : [];
+          const pool = classMatches.length > 0 ? classMatches : sameFile;
+          if (pool.length === 1) {
+            return { dstId: pool[0]!.id, resolution: "resolved" };
+          }
+          return { dstId: null, resolution: "ambiguous" };
+        }
+      }
+      if (candidates.length === 1) {
+        return { dstId: candidates[0]!.id, resolution: "resolved" };
+      }
+      return { dstId: null, resolution: "ambiguous" };
+    };
+
     const resolveExportSymbol = (
       raw: ExtractedEdge,
-      sourceFileId: string | null
+      sourceFileId: string | null,
+      sourceLanguage: string
     ): string | null => {
       if (raw.targetFile) {
         const targetFileId = resolveCandidates(raw.targetFile, fileIdByPath);
@@ -727,12 +857,13 @@ export async function indexProject(
         );
         if (sameFile) return sameFile.id;
       }
-      const unique = uniqueSymbolByName.get(raw.target) ?? undefined;
-      return unique?.id ?? null;
+      const candidates = symbolsInLanguage(sourceLanguage, raw.target);
+      return candidates.length === 1 ? candidates[0]!.id : null;
     };
 
     interface PendingExport {
       sourceFileId: string | null;
+      sourceLanguage: string;
       raw: ExtractedEdge;
       srcId: string | null;
       targetName: string;
@@ -741,6 +872,8 @@ export async function indexProject(
     const pendingExports: PendingExport[] = [];
     for (const entry of parsed) {
       const sourceFileId = fileIdByPath.get(entry.relativePath) ?? null;
+      const sourceLanguage =
+        entry.extracted.language || detectLanguage(entry.relativePath) || "unknown";
       for (const raw of entry.extracted.edges) {
         if (raw.kind !== "exports") continue;
         const srcId =
@@ -749,6 +882,7 @@ export async function indexProject(
             : symbolIdByQualified.get(raw.src) ?? sourceFileId;
         pendingExports.push({
           sourceFileId,
+          sourceLanguage,
           raw,
           srcId,
           targetName: raw.alias ?? raw.target,
@@ -788,7 +922,11 @@ export async function indexProject(
       const remaining: PendingExport[] = [];
       let resolvedThisPass = 0;
       for (const pending of unresolvedExports) {
-        const symbolId = resolveExportSymbol(pending.raw, pending.sourceFileId);
+        const symbolId = resolveExportSymbol(
+          pending.raw,
+          pending.sourceFileId,
+          pending.sourceLanguage
+        );
         if (!symbolId) {
           remaining.push(pending);
           continue;
@@ -818,7 +956,9 @@ export async function indexProject(
         } else {
           resolution = "external";
         }
-      } else if (uniqueSymbolByName.has(pending.raw.target)) {
+      } else if (
+        symbolsInLanguage(pending.sourceLanguage, pending.raw.target).length > 1
+      ) {
         resolution = "ambiguous";
       }
       const confidence =
@@ -828,11 +968,27 @@ export async function indexProject(
 
     for (const entry of parsed) {
       const sourceFileId = fileIdByPath.get(entry.relativePath) ?? null;
+      const sourceLanguage =
+        entry.extracted.language || detectLanguage(entry.relativePath) || "unknown";
       for (const raw of entry.extracted.edges) {
         if (raw.kind === "contains" || raw.kind === "exports") continue;
         let srcId: string | null = null;
         if (raw.src === entry.relativePath) srcId = sourceFileId;
         else srcId = symbolIdByQualified.get(raw.src) ?? sourceFileId;
+        if (
+          raw.line !== undefined &&
+          raw.line !== null &&
+          srcId === sourceFileId &&
+          sourceFileId &&
+          (raw.kind === "calls" ||
+            raw.kind === "references" ||
+            raw.kind === "extends" ||
+            raw.kind === "implements")
+        ) {
+          const container = enclosingSymbolForLine(sourceFileId, raw.line);
+          if (container) srcId = container.id;
+        }
+        const sourceSymbol = srcId ? symbolById.get(srcId) ?? null : null;
 
         let dstId: string | null = null;
         let resolution: EdgeResolution = "unresolved";
@@ -867,16 +1023,18 @@ export async function indexProject(
             raw.kind === "extends" ||
             raw.kind === "implements")
         ) {
-          const sameFile = sourceFileId
-            ? symbolByFileAndName.get(`${sourceFileId}\u0000${raw.target}`)
-            : undefined;
-          const unique = uniqueSymbolByName.get(raw.target) ?? undefined;
-          const candidate = sameFile ?? unique;
-          if (candidate) {
-            dstId = candidate.id;
+          const resolved = resolveByName(
+            sourceLanguage,
+            sourceFileId,
+            raw.target,
+            raw.receiver,
+            sourceSymbol
+          );
+          if (resolved.dstId) {
+            dstId = resolved.dstId;
             resolution = "resolved";
             confidence = raw.confidence ?? "heuristic";
-          } else if (uniqueSymbolByName.has(raw.target) && !unique) {
+          } else if (resolved.resolution === "ambiguous") {
             resolution = "ambiguous";
           }
         }
