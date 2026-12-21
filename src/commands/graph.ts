@@ -7,7 +7,6 @@ import { MemoryService } from "../service/memory-service.js";
 import { plural } from "../util/plural.js";
 import {
   findImportCycles,
-  findSymbol,
   getAffectedTests,
   getEdges,
   getFileImports,
@@ -16,6 +15,7 @@ import {
   getImplementations,
   getIndexStatus,
   indexProject,
+  lookupSymbol,
   readSourceSlice,
   searchSymbols,
 } from "../graph/index.js";
@@ -234,12 +234,57 @@ export async function handleGraphCommand(
       result = { tests: getAffectedTests(db, projectId, [target], limit ?? 50) };
     } else {
       if (!target) throw new Error(`Usage: muninn graph ${relation} <symbol>`);
-      const symbol = findSymbol(db, projectId, target);
-      if (!symbol) {
-        console.log(`Symbol "${target}" not found. Run \`muninn index\` first or check the name.`);
+      const lookup = lookupSymbol(db, projectId, target);
+      if (!lookup.symbol) {
+        if (lookup.ambiguous.length > 0) {
+          if (json) {
+            console.log(
+              JSON.stringify(
+                {
+                  relation,
+                  symbol: target,
+                  error: "ambiguous",
+                  matches: lookup.ambiguous,
+                },
+                null,
+                2
+              )
+            );
+          } else {
+            console.log(`Symbol "${target}" is ambiguous. Matches:`);
+            for (const match of lookup.ambiguous) {
+              console.log(`- ${formatSymbol(match)}`);
+            }
+          }
+          process.exitCode = 1;
+          return;
+        }
+        if (json) {
+          console.log(
+            JSON.stringify(
+              {
+                relation,
+                symbol: target,
+                error: "not found",
+                suggestions: lookup.suggestions,
+              },
+              null,
+              2
+            )
+          );
+        } else {
+          console.log(`Symbol "${target}" not found. Run \`muninn index\` first or check the name.`);
+          if (lookup.suggestions.length > 0) {
+            console.log("Did you mean:");
+            for (const suggestion of lookup.suggestions) {
+              console.log(`- ${formatSymbol(suggestion)}`);
+            }
+          }
+        }
         process.exitCode = 1;
         return;
       }
+      const symbol = lookup.symbol;
       if (relation === "node") {
         result = {
           symbol,

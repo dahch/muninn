@@ -9,6 +9,13 @@
   object-literal method bindings and passed objects, renamed namespace/object destructuring, and
   renamed or chained re-exports resolved to the original symbol across files. `INDEXER_VERSION`
   moves to 4 so existing graphs re-index once.
+- **Swift/Kotlin Tier C extraction and receiver-aware resolution.** Heuristic extraction now indexes
+  Swift `func` declarations with return types, `async`/`throws` and multiline signatures plus
+  `struct` declarations, and Kotlin multiline and expression-bodied functions. Comments and strings
+  are masked before collecting calls; name resolution is restricted to the same language and prefers
+  an explicit receiver's class/type, with caller attribution by enclosing line range. `graph`/MCP
+  symbol lookup now matches exactly, reports ambiguity, and suggests close names instead of
+  silently resolving another symbol. `INDEXER_VERSION` moves to 5 so existing graphs re-index once.
 
 ### Changed
 

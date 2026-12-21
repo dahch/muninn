@@ -130,13 +130,24 @@ export function searchSymbols(
     .map((row) => ({ symbol: row, file_path: row.file_path, score: null }));
 }
 
-export function findSymbol(
+export interface SymbolLookup {
+  symbol: (CodeSymbolRow & { file_path: string }) | null;
+  ambiguous: Array<CodeSymbolRow & { file_path: string }>;
+  suggestions: Array<CodeSymbolRow & { file_path: string }>;
+}
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (match) => `\\${match}`);
+}
+
+export function lookupSymbol(
   db: Database.Database,
   projectId: string,
-  identifier: string
-): (CodeSymbolRow & { file_path: string }) | null {
+  identifier: string,
+  options: { suggestionLimit?: number | null } = {}
+): SymbolLookup {
   const query = identifier.trim();
-  if (!query) return null;
+  if (!query) return { symbol: null, ambiguous: [], suggestions: [] };
   const exact = db
     .prepare<[string, string], CodeSymbolRow & { file_path: string }>(
       `SELECT s.*, f.path AS file_path
@@ -144,26 +155,40 @@ export function findSymbol(
        WHERE s.project_id = ? AND s.qualified_name = ?`
     )
     .get(projectId, query);
-  if (exact) return exact;
+  if (exact) return { symbol: exact, ambiguous: [], suggestions: [] };
+  const suffix = `%::${escapeLike(query)}`;
   const byName = db
     .prepare<[string, string, string], CodeSymbolRow & { file_path: string }>(
       `SELECT s.*, f.path AS file_path
        FROM code_symbols s JOIN code_files f ON f.id = s.file_id
-       WHERE s.project_id = ? AND (s.name = ? OR s.qualified_name LIKE '%::' || ?)
-       ORDER BY length(s.qualified_name) ASC LIMIT 1`
+       WHERE s.project_id = ?
+         AND (s.name = ? OR s.qualified_name LIKE ? ESCAPE '\\')
+       ORDER BY length(s.qualified_name) ASC, s.qualified_name ASC`
     )
-    .get(projectId, query, query);
-  if (byName) return byName;
-  return (
-    db
-      .prepare<[string, string], CodeSymbolRow & { file_path: string }>(
-        `SELECT s.*, f.path AS file_path
-         FROM code_symbols s JOIN code_files f ON f.id = s.file_id
-         WHERE s.project_id = ? AND s.name LIKE ?
-         ORDER BY length(s.name) ASC LIMIT 1`
-      )
-      .get(projectId, `%${query}%`) ?? null
-  );
+    .all(projectId, query, suffix);
+  if (byName.length === 1) return { symbol: byName[0]!, ambiguous: [], suggestions: [] };
+  if (byName.length > 1) return { symbol: null, ambiguous: byName, suggestions: [] };
+  const limit = Math.min(Math.max(Math.floor(options.suggestionLimit ?? 10), 1), 50);
+  const like = `%${escapeLike(query)}%`;
+  const suggestions = db
+    .prepare<[string, string, string, number], CodeSymbolRow & { file_path: string }>(
+      `SELECT s.*, f.path AS file_path
+       FROM code_symbols s JOIN code_files f ON f.id = s.file_id
+       WHERE s.project_id = ?
+         AND (s.name LIKE ? ESCAPE '\\' OR s.qualified_name LIKE ? ESCAPE '\\')
+       ORDER BY length(s.name) ASC, s.qualified_name ASC
+       LIMIT ?`
+    )
+    .all(projectId, like, like, limit);
+  return { symbol: null, ambiguous: [], suggestions };
+}
+
+export function findSymbol(
+  db: Database.Database,
+  projectId: string,
+  identifier: string
+): (CodeSymbolRow & { file_path: string }) | null {
+  return lookupSymbol(db, projectId, identifier).symbol;
 }
 
 export function listFileSymbols(
