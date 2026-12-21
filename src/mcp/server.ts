@@ -288,6 +288,41 @@ export const MuninnContextSchema = z.object({
 export type MuninnContextInput = z.infer<typeof MuninnContextSchema>;
 
 /**
+ * Zod schema for muninn_diff tool arguments.
+ */
+export const MuninnDiffSchema = z.object({
+  key: z
+    .string()
+    .trim()
+    .min(1, "Topic key is required and cannot be empty")
+    .max(256, "Topic key cannot exceed 256 characters")
+    .describe("Topic key whose version chain is diffed"),
+  from: z
+    .string()
+    .trim()
+    .min(1)
+    .max(512)
+    .nullish()
+    .describe("Source version (vN, full id or unique id prefix)"),
+  to: z
+    .string()
+    .trim()
+    .min(1)
+    .max(512)
+    .nullish()
+    .describe("Destination version (vN, full id or unique id prefix)"),
+  category: CategorySchema.nullish().describe(
+    "Optional category when the key exists in more than one"
+  ),
+  scope: z
+    .enum(["project", "global"])
+    .nullish()
+    .describe("project (default) or global"),
+});
+
+export type MuninnDiffInput = z.infer<typeof MuninnDiffSchema>;
+
+/**
  * Zod schema for muninn_link_symbol tool arguments.
  */
 export const MuninnLinkSymbolSchema = z.object({
@@ -1155,6 +1190,19 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
       });
     },
   },
+  muninn_diff: {
+    name: "muninn_diff",
+    description:
+      "Read-only unified diff between two versions of a topic key.",
+    schema: MuninnDiffSchema,
+    handler: (service, input) =>
+      service.diffObservation(input.key, {
+        from: input.from ?? undefined,
+        to: input.to ?? undefined,
+        category: input.category ?? undefined,
+        scope: input.scope ?? undefined,
+      }),
+  },
 };
 
 /**
@@ -1185,6 +1233,7 @@ export const TOOL_NAMES = [
   "muninn_explore",
   "muninn_graph",
   "muninn_code_search",
+  "muninn_diff",
 ] as const;
 
 export type ToolName = (typeof TOOL_NAMES)[number];

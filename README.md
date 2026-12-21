@@ -27,8 +27,9 @@ package with no dependency on the orchestrator.
 ### Core
 
 - **Append-only memory with history and `supersedes`** — observations keep complete version chains;
-  a replacement retires the active entry and preserves the old one.
-- **MCP server** — thirteen tools covering memory, graph, handoff, project state and (as an optional
+  a replacement retires the active entry and preserves the old one. `muninn memory diff` compares
+  any two versions and `muninn memory revert` restores an older one by appending a new active row.
+- **MCP server** — fourteen tools covering memory, graph, handoff, project state and (as an optional
   extra) contract verification.
 - **CLI** — `muninn memory`, `muninn index`, `muninn graph`, `muninn end-session`, `muninn project`
   and `muninn doctor`.
@@ -163,7 +164,7 @@ tree-sitter pack sit on top of the same store and never change this contract.
   and `muninn doctor` say when the graph is stale, and the MCP server refreshes it incrementally
   (debounced, bounded, `MUNINN_AUTO_INDEX=0` to disable) before answering graph questions.
 - **One engine, shared contracts.** The library, the CLI and the MCP server share `MemoryService`,
-  the same storage rules and the same output contracts; thirteen MCP tools cover memory, graph,
+  the same storage rules and the same output contracts; fourteen MCP tools cover memory, graph,
   handoff and (as an optional extra) contract verification. The interactive TUI is an optional
   inspector over the same service.
 - **Agent-agnostic activation.** `initialize` instructions, per-agent rules files (a marked block in
@@ -225,8 +226,12 @@ undocumented conventions, not every task.
   active key is rejected unless it explicitly supersedes the previous one (`supersedes` /
   `--supersedes <key>`); the old row stays intact as `superseded` with `superseded_by` and
   `supersedes` links. `muninn memory list` shows only current entries, marked `(current)`;
-  `--history <key>` shows the whole chain. Search and context hide superseded observations by
-  default; pass `includeSuperseded` to see them.
+  `--history <key>` shows the whole chain. `muninn memory diff <key>` prints a unified diff between
+  versions (default: previous vs latest), and `muninn memory revert <key> --to <id|vN>` restores an
+  earlier version by appending a new active row instead of rewriting history. Search and context
+  hide superseded observations by default; pass `includeSuperseded` to see them. `muninn doctor`
+  reports broken chains (multiple active entries, dangling `supersedes`, cycles, inconsistent
+  `superseded_by` links) with the affected ids.
 - **Derived timeline** — `muninn timeline` projects observations, handoffs and supersession events
   chronologically from the records that already exist. It creates no table and supports `--type`,
   `--scope`, `--order`, `--limit` and `--json`.
@@ -251,7 +256,7 @@ undocumented conventions, not every task.
   and `muninn_inspect_symbol` adds a bounded depth-1 traversal.
 - **MCP tools** for agents: `muninn_bootstrap`, `muninn_explore`, `muninn_graph`,
   `muninn_code_search`, `muninn_handoff`, `muninn_project`, `muninn_save`, `muninn_search`,
-  `muninn_context`, `muninn_link_symbol`, `muninn_inspect_symbol`, `muninn_stats`,
+  `muninn_context`, `muninn_diff`, `muninn_link_symbol`, `muninn_inspect_symbol`, `muninn_stats`,
   `muninn_verify_contract`.
 - **Contract verification (optional)** — the same TypeScript execution-contract check as a CLI
   command (`muninn check`) and as the `muninn_verify_contract` MCP tool. Each target uses its nearest
@@ -304,6 +309,10 @@ muninn memory save   --category <cat> --title <t> --content <c>
                      [--key <k>] [--supersedes <k>] [--scope project|global] [--json]
 muninn memory list   [--key <k>] [--category <cat>] [--history <k>]
                      [--scope project|global|all] [--limit <n>] [--json]
+muninn memory diff   <key> [--from <id|vN>] [--to <id|vN>]
+                     [--category <cat>] [--scope project|global] [--json]
+muninn memory revert <key> --to <id|vN> [--reason <text>]
+                     [--category <cat>] [--scope project|global] [--json]
 muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>]
 muninn memory sync   [--import] [--file <path>] [--project <path>]
 muninn memory index  [files...] [--project <path>] [--db <path>]
@@ -353,8 +362,22 @@ key and keeps it in history; the new entry inherits the key when `--key` is omit
 second active entry with the same key without the flag fails with an error that names
 `--supersedes <key>` and `--history <key>`. `muninn memory list` prints only current entries with a
 visible `(current)` marker; `--history <key>` prints the complete chain oldest first, with
-`supersedes` and `superseded_by` links. `muninn timeline` derives a chronological feed from
-observations, handoffs and supersession links; it writes nothing and has no table of its own.
+`supersedes` and `superseded_by` links. `muninn memory diff <key>` resolves the chain for
+`(key, category, scope)`, orders it chronologically as `v1...vN` and shows a unified diff (titled
+`--- v2 (id)` / `+++ v3 (id)`) between the previous and latest versions by default. `--from` and
+`--to` accept `vN`, a full id or a unique id prefix; `--json` returns `{ key, category, scope,
+from, to, titleChanged, contentChanged, diff }` with `diff` empty when nothing changed. `muninn
+memory revert <key> --to <id|vN>` never deletes or rewrites: it appends a new active observation
+with the destination title, content, category, scope and tags, supersedes the current active entry
+and treats an already-active destination (or an active entry with the same title and content) as an
+informative no-op, so repeating a revert is idempotent. `--reason` is recorded as a
+`revert-reason:` tag on the new observation without changing the restored content; human
+`memory list --history <key>` shows `agent:` / `tags:` lines when present and human `memory diff`
+prints `Revert reason: ...` when the destination carries the tag. `muninn timeline`
+derives a chronological feed from observations, handoffs and supersession links; it writes nothing
+and has no table of its own. `muninn doctor` checks chain integrity and exits 1 when it finds
+multiple active observations for the same `(key, category, scope)`, dangling `supersedes`, cycles,
+or `superseded_by` links that disagree with `supersedes`.
 
 `muninn memory brief` is read-only. `--paths` accepts up to 20 comma-separated files or directories
 (relative to the project root, or absolute inside it) and selects only indexed symbols. `--budget`
@@ -444,7 +467,10 @@ The `muninn_save` tool accepts `supersedes` / `supersedes_key` for append-only r
 keeps the older `supersedesTopicKey` / `supersedes_topic_key` aliases. A duplicate active key
 without `supersedes` is rejected. `muninn_search` / `muninn_context` accept `includeSuperseded` /
 `include_superseded`; retrieval excludes superseded observations by default and compact results
-carry `status` plus the `supersedes`/`superseded_by` links.
+carry `status` plus the `supersedes`/`superseded_by` links. `muninn_diff` is the read-only MCP
+counterpart of `muninn memory diff`: it takes `key` plus optional `from`, `to`, `category` and
+`scope` and returns the same JSON diff object. Revert is intentionally CLI/service-only and is not
+exposed through MCP.
 
 `muninn_bootstrap` optionally accepts `paths` (at most 20), `budgetChars` / `budget_chars`
 (default 8,000, maximum 20,000), and `expandGraph` / `expand_graph` (default `true`, disabling the
@@ -536,7 +562,7 @@ Selected agents receive the same guidance in the form their catalog entry declar
 get a dedicated file Muninn owns end to end — `.claude/rules/muninn.md` for Claude Code (v2.1.211+,
 with `CLAUDE.md` as the documented fallback for older versions) and
 `.windsurf/rules/muninn.md` for Devin. The rules are built from one shared source
-(`src/agent-rules.ts`) and cover all thirteen MCP tools and the memory conventions: bootstrap once per
+(`src/agent-rules.ts`) and cover all fourteen MCP tools and the memory conventions: bootstrap once per
 session (including DSH workspace selection, `muninn_project` action `use`, and fail-open notes); the tool
 map (`muninn_search`, `muninn_context`, `muninn_code_search`, `muninn_explore`, `muninn_graph`,
 `muninn_inspect_symbol`) before re-reading code; `muninn_save` with valid categories, stable lowercase
@@ -544,7 +570,8 @@ dot-namespaced `topicKey` values such as `style.modules`, project-scoped by defa
 for cross-project preferences, optional `symbols`/`files` and `agent`/`sessionId`, and
 `muninn_link_symbol` for one concrete symbol; explicit supersession with `supersedes: "<key>"` (the old
 entry stays in history with `superseded_by` and is never deleted); history via
-`includeSuperseded: true`, `muninn memory history <key>`, `muninn timeline` or the TUI;
+`includeSuperseded: true`, `muninn_diff` for read-only version diffs, `muninn memory history <key>`,
+`muninn memory diff` / `revert`, `muninn timeline` or the TUI;
 `muninn_handoff` before finishing; `muninn_project` action `index` and `muninn_stats` for graph
 freshness; `muninn_verify_contract` with the `environment: true` distinction (install dependencies or
 pass a tsconfig, never `@ts-ignore`); and the rule that the SQLite database and memory JSONL are never
@@ -609,7 +636,7 @@ and the agent selects one with `muninn_project { action: "use" }`. Create the DS
 project root to make the binding fully automatic.
 
 **Activation.** The MCP `initialize` response carries project-aware instructions, and
-`muninn setup` installs the same shared rules block (all thirteen tools, memory conventions,
+`muninn setup` installs the same shared rules block (all fourteen tools, memory conventions,
 supersession/history and the handoff workflow); both derive from `src/agent-rules.ts`.
 Agents that support hooks can run `muninn hook session-start` (prints the brief),
 `muninn hook session-end` (writes the handoff from git state) and `muninn hook after-edit` (refreshes
@@ -617,9 +644,9 @@ the code graph); the contract is a command, so no per-agent format is assumed. `
 --agent claude --scope user|project` merges those commands into the matching settings file (opt-in,
 idempotent, and it never replaces unrelated hooks or settings). Outside a hook, the MCP server itself
 keeps the graph fresh before answering graph questions. `muninn doctor` explains why an agent is not
-seeing the memory:
-missing entry, legacy `huginn` command, a pinned `--project`, or a runtime without MCP support
-(DSH Desktop reports this until an MCP plugin is installed in its profile).
+seeing the memory — missing entry, legacy `huginn` command, a pinned `--project`, or a runtime
+without MCP support (DSH Desktop reports this until an MCP plugin is installed in its profile) — and
+reports broken supersession chains with their affected ids and exit code 1.
 
 ### How precise is each extraction tier?
 

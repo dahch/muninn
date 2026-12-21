@@ -91,6 +91,45 @@ function splitListOption(value: string | undefined): string[] {
     .filter(Boolean);
 }
 
+function parseStoredTags(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      return parsed
+        .filter((value): value is string => typeof value === "string")
+        .map((value) => value.trim())
+        .filter(Boolean);
+    }
+    if (typeof parsed === "string" && parsed.trim()) {
+      return [parsed.trim()];
+    }
+  } catch {
+    // Legacy or hand-written non-JSON tags are ignored.
+  }
+  return [];
+}
+
+function formatObservationProvenance(entry: {
+  agent?: string | null;
+  tags?: string | null;
+}): string | null {
+  const parts: string[] = [];
+  const agent = typeof entry.agent === "string" ? entry.agent.trim() : "";
+  if (agent) parts.push(`${chalk.dim("agent:")} ${agent}`);
+  const tags = parseStoredTags(entry.tags);
+  if (tags.length > 0) parts.push(`${chalk.dim("tags:")} ${tags.join(", ")}`);
+  return parts.length > 0 ? `  ${parts.join("  ")}` : null;
+}
+
+function extractRevertReason(raw: string | null | undefined): string | null {
+  const prefix = "revert-reason:";
+  const tag = parseStoredTags(raw).find((value) => value.startsWith(prefix));
+  if (!tag) return null;
+  const reason = tag.slice(prefix.length).trim();
+  return reason || null;
+}
+
 function numericOption(
   value: string | boolean | undefined,
   name: string,
@@ -131,6 +170,10 @@ Usage:
         [--agent <name>] [--session <id>] [--tags a,b] [--files a,b] [--json]
   muninn memory list [--key <k>] [--category <cat>] [--history <k>]
         [--scope project|global|all] [--limit <n>] [--json]
+  muninn memory diff <key> [--from <id|vN>] [--to <id|vN>]
+        [--category <cat>] [--scope project|global] [--json]
+  muninn memory revert <key> --to <id|vN> [--reason <text>]
+        [--category <cat>] [--scope project|global] [--json]
   muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>] [--global]
   muninn memory sync [--import] [--file <path>] [--project <path>]
   muninn memory index [files...] [--project <path>] [--db <path>]
@@ -144,6 +187,8 @@ Subcommands:
   save     Append a memory entry; --supersedes replaces an active key without
            deleting the previous entry from history
   list     List current (active) entries, or one key's full history with --history
+  diff     Unified diff between two versions of a key (default: previous vs latest)
+  revert   Append a new active version from an earlier one; --to selects the version
   search   Search observations with BM25 relevance ranking
   sync     Export observations to disk (.jsonl) or import with --import
   index    Index AST symbols and dependencies into Muninn memory
@@ -315,6 +360,123 @@ export async function handleMemoryCommand(
     return;
   }
 
+  if (subcommand === "diff") {
+    const positionalKey =
+      positionals?.[0] ??
+      (typeof args._positional === "string" && args._positional !== "diff"
+        ? args._positional
+        : undefined);
+    const key = positionalKey?.trim();
+    if (!key) {
+      console.error(chalk.red("Error: A topic key is required."));
+      process.exitCode = 1;
+      return;
+    }
+    const service = new MemoryService({ dbPath, projectRoot });
+    try {
+      rejectBareFlags(args, [
+        "--from",
+        "--to",
+        "--category",
+        "--scope",
+      ]);
+      const result = service.diffObservation(key, {
+        from: stringOption(args, "--from"),
+        to: stringOption(args, "--to"),
+        category: stringOption(args, "--category"),
+        scope: scopeOption(stringOption(args, "--scope"), false) as
+          | "project"
+          | "global",
+      });
+      if (args["--json"]) {
+        console.log(JSON.stringify(result, null, 2));
+        return;
+      }
+      const destination = service
+        .getObservationHistory(result.key, {
+          category: result.category,
+          scope: result.scope,
+        })
+        .entries.find((entry) => entry.id === result.to.id);
+      const revertReason = extractRevertReason(destination?.tags);
+      if (revertReason) {
+        console.log(`Revert reason: ${revertReason}`);
+      }
+      if (!result.titleChanged && !result.contentChanged) {
+        console.log(
+          `No changes between v${result.from.version} (${result.from.id}) and v${result.to.version} (${result.to.id}) for key "${result.key}" (${result.category}, ${result.scope}).`
+        );
+        return;
+      }
+      const summary =
+        result.titleChanged && result.contentChanged
+          ? "Title and content changed"
+          : result.titleChanged
+            ? "Only the title changed"
+            : "Only the content changed";
+      console.log(
+        `${summary} for key "${result.key}" (${result.category}, ${result.scope}): v${result.from.version} -> v${result.to.version}`
+      );
+      console.log(result.diff);
+    } catch (err: unknown) {
+      console.error(
+        chalk.red(`Error: ${err instanceof Error ? err.message : String(err)}`)
+      );
+      process.exitCode = 1;
+    } finally {
+      service.close?.();
+    }
+    return;
+  }
+
+  if (subcommand === "revert") {
+    const positionalKey =
+      positionals?.[0] ??
+      (typeof args._positional === "string" && args._positional !== "revert"
+        ? args._positional
+        : undefined);
+    const key = positionalKey?.trim();
+    if (!key) {
+      console.error(chalk.red("Error: A topic key is required."));
+      process.exitCode = 1;
+      return;
+    }
+    const service = new MemoryService({ dbPath, projectRoot });
+    try {
+      rejectBareFlags(args, ["--to", "--reason", "--category", "--scope"]);
+      const to = stringOption(args, "--to")?.trim();
+      if (!to) throw new Error("--to <id|vN> is required");
+      const result = service.revertObservation(key, {
+        to,
+        reason: stringOption(args, "--reason"),
+        category: stringOption(args, "--category"),
+        scope: scopeOption(stringOption(args, "--scope"), false) as
+          | "project"
+          | "global",
+      });
+      if (args["--json"]) {
+        console.log(JSON.stringify(result, null, 2));
+        return;
+      }
+      if (!result.changed) {
+        console.log(result.message);
+        return;
+      }
+      console.log(chalk.green(`✔ ${result.message}`));
+      if (result.reason) {
+        console.log(chalk.dim(`  Reason: ${result.reason}`));
+      }
+    } catch (err: unknown) {
+      console.error(
+        chalk.red(`Error: ${err instanceof Error ? err.message : String(err)}`)
+      );
+      process.exitCode = 1;
+    } finally {
+      service.close?.();
+    }
+    return;
+  }
+
   if (subcommand === "list") {
     const service = new MemoryService({ dbPath, projectRoot });
     try {
@@ -356,6 +518,10 @@ export async function handleMemoryCommand(
           console.log(
             `  ${chalk.dim("supersedes:")} ${entry.supersedes ?? "-"}  ${chalk.dim("superseded_by:")} ${entry.superseded_by ?? "-"}`
           );
+          const provenance = formatObservationProvenance(entry);
+          if (provenance) {
+            console.log(provenance);
+          }
           const preview =
             entry.content.length > 150
               ? `${entry.content.slice(0, 147)}...`

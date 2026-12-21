@@ -4,6 +4,24 @@
 
 ### Added
 
+- **Memory diff, append-only revert and chain integrity.** `muninn memory diff <key>` resolves the
+  chronological version chain for `(key, category, scope)` from `supersedes`/`superseded_by` and
+  prints a readable unified diff (default: previous version vs latest) with `--from`/`--to`
+  accepting `vN`, full ids or unique id prefixes; `--json` returns
+  `{ key, category, scope, from, to, titleChanged, contentChanged, diff }` with an empty `diff` when
+  nothing changed. `muninn memory revert <key> --to <id|vN>` is append-only: it creates a new active
+  observation with the destination title, content, category, scope and tags, supersedes the single
+  active entry, and fails clearly when the chain has zero or multiple active entries; reverting to
+  the already-active version (or to content already active) is an informative no-op, so repeating a
+  revert creates no duplicates. `--reason` is recorded visibly as a `revert-reason:` tag (and
+  `muninn-revert` provenance) without altering the restored title or content. Human
+  `muninn memory list --history <key>` output shows `agent:` / `tags:` when present, and human
+  `muninn memory diff` prints `Revert reason: ...` when the destination version carries that tag.
+  The read-only
+  `muninn_diff` MCP tool exposes the same JSON contract (revert stays CLI/service-only). `muninn
+  doctor` now checks every keyed `(key, category, scope)` chain for multiple active observations,
+  dangling `supersedes`, cycles and inconsistent `superseded_by` links, lists the affected ids in
+  text and JSON (`integrity`), and exits 1 when the chain is broken.
 - **Handoff history and full-text search.** Closed and superseded handoffs no longer disappear when
   the active record retires: `muninn memory handoff list|history|search <query>|show <id>` and the
   `muninn_handoff` MCP actions `list|history|search|show` browse the project thread with BM25
