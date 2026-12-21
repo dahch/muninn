@@ -308,7 +308,8 @@ muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>]
 muninn memory sync   [--import] [--file <path>] [--project <path>]
 muninn memory index  [files...] [--project <path>] [--db <path>]
 muninn memory brief  [--project <path>] [--paths a,b] [--budget <n>] [--db <path>]
-muninn memory handoff [status|--goal <t> --state <s>|--close]
+muninn memory handoff [status|list|history|search <q>|show <id>]
+                     [--goal <t> --state <s>|--close] [--limit <n>] [--active] [--json]
 muninn timeline      [--type observation|handoff|supersession|all]
                      [--scope project|global|all] [--order asc|desc] [--limit <n>] [--json]
 
@@ -576,7 +577,11 @@ identity; every non-Git directory gets its own storage. Memory and graph live un
 **Handoffs.** `muninn_handoff` records the goal, current state, files touched, next steps, open
 questions and blockers. The active handoff is rendered **first** in `muninn_bootstrap`, so a new
 session in a different agent starts from it. `muninn end-session` fills the mechanical parts
-(branch, changed files, last commit) automatically.
+(branch, changed files, last commit) automatically. Superseded and closed handoffs stay in the
+thread: `muninn memory handoff list|history|show` and `muninn memory handoff search <query>` (or
+`muninn_handoff` action `list|history|search|show`) browse the history with the FTS5 index over
+goal, state, open questions and next steps. When no handoff is active, the session brief falls back
+to `## Last handoff (closed)` with the latest goal, state, next steps and update time.
 
 **Global memory.** An observation saved with `scope: "global"` goes to a separate cross-project
 store and appears in every project's brief under "Global preferences". `muninn_search` and

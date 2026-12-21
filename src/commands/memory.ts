@@ -136,7 +136,8 @@ Usage:
   muninn memory index [files...] [--project <path>] [--db <path>]
   muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all] [--full] [--db <path>]
   muninn memory dedup [--dry-run] [--project <path>] [--db <path>] [--json]
-  muninn memory handoff [status|--goal <t> --state <s>|--close]
+  muninn memory handoff [status|list|history|search <q>|show <id>]
+        [--goal <t> --state <s>|--close] [--limit <n>] [--active] [--json]
 
 Subcommands:
   init     Initialize SQLite database and verify schema
@@ -148,7 +149,7 @@ Subcommands:
   index    Index AST symbols and dependencies into Muninn memory
   brief    Print a bounded read-only session brief (Markdown; --all for the
            complete brief past the 20,000-character numeric ceiling)
-  handoff  Save, read or close the session handoff ("where we left off")
+  handoff  Save, read, search, list history or close the session handoff
   dedup    Mark redundant observations superseded (seeded copies, identical bodies)
 
 A key is unique among active entries of the same category in a project. Writing a
@@ -483,7 +484,7 @@ export async function handleMemoryCommand(
   }
 
   if (subcommand === "handoff") {
-    await handleHandoffCommand(args);
+    await handleHandoffCommand(args, positionals);
     return;
   }
 

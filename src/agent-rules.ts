@@ -43,7 +43,8 @@ export const MUNINN_RULES_BULLETS: readonly string[] = [
   ].join("\n"),
   [
     "- **Hand off before finishing.** Call `muninn_handoff` with the goal, current state, next steps and open",
-    "  questions. This is required: it lets a later session start without re-reading the project.",
+    "  questions. This is required: it lets a later session start without re-reading the project. Use action",
+    "  `list` or `search` to recover earlier handoffs after one is superseded or closed.",
   ].join("\n"),
   [
     "- **Keep the graph fresh.** If the code index is empty or stale, call `muninn_project` action `index`; use",

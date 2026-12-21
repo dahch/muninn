@@ -13,6 +13,7 @@ import {
 } from "../src/commands/seed.js";
 import { buildServerInstructions, TOOL_REGISTRY } from "../src/mcp/server.js";
 import { handleHookCommand } from "../src/commands/hook.js";
+import { handleMemoryCommand } from "../src/commands/memory.js";
 import { resolveProjectContext } from "../src/project/identity.js";
 
 const roots: string[] = [];
@@ -84,6 +85,11 @@ describe("Session handoffs", () => {
       topicKey: "auth",
     });
     service.saveHandoff({
+      goal: "Earlier finished work",
+      state: "Already closed",
+    });
+    service.closeHandoff();
+    service.saveHandoff({
       goal: "Add token rotation",
       state: "Half done; the refresh path is broken",
       nextSteps: ["Fix refresh", "Add the rotation test"],
@@ -97,11 +103,56 @@ describe("Session handoffs", () => {
     expect(brief.markdown).toContain("Fix refresh");
     expect(brief.markdown).toContain("Rotate on every refresh?");
     expect(brief.markdown).toContain("## Active Decisions");
+    // An active handoff still wins over any previous closed one.
+    expect(brief.markdown).not.toContain("## Last handoff (closed)");
+    expect(brief.markdown).not.toContain("Earlier finished work");
+    expect(brief.handoff?.goal).toBe("Add token rotation");
+    expect(brief.lastHandoff ?? null).toBeNull();
     // Continuity precedes the decision log.
     expect(brief.markdown.indexOf("Where we left off")).toBeLessThan(
       brief.markdown.indexOf("Active Decisions")
     );
 
+  });
+
+  it("falls back to the last closed handoff when none is active", () => {
+    const dbPath = path.join(project, "memory.db");
+    const fileService = new MemoryService({ dbPath, projectRoot: project });
+    let closedId = "";
+    let updatedAt = "";
+    try {
+      fileService.saveHandoff({
+        goal: "Superseded earlier goal",
+        state: "Replaced by the next handoff",
+      });
+      const latest = fileService.saveHandoff({
+        goal: "Recover the auth thread",
+        state: "Refresh path is broken",
+        nextSteps: ["Fix token refresh", "Add the rotation test"],
+      });
+      closedId = latest.id;
+      fileService.closeHandoff();
+      updatedAt = fileService.getHandoff(latest.id)!.updated_at;
+
+      const brief = fileService.getSessionBrief();
+      expect(brief.handoff ?? null).toBeNull();
+      expect(brief.lastHandoff?.id).toBe(closedId);
+      expect(brief.markdown).toContain("## Last handoff (closed)");
+      expect(brief.markdown).not.toContain("## Where we left off");
+      expect(brief.markdown).toContain("- Goal: Recover the auth thread");
+      expect(brief.markdown).toContain("- State: Refresh path is broken");
+      expect(brief.markdown).toContain("### Next steps");
+      expect(brief.markdown).toContain("1. Fix token refresh");
+      expect(brief.markdown).toContain("2. Add the rotation test");
+      expect(brief.markdown).toContain(`- Updated: ${updatedAt}`);
+    } finally {
+      fileService.close(true);
+    }
+
+    const readOnly = readSessionBrief({ dbPath, projectRoot: project });
+    expect(readOnly.markdown).toContain("## Last handoff (closed)");
+    expect(readOnly.markdown).toContain("Recover the auth thread");
+    expect(readOnly.lastHandoff?.id).toBe(closedId);
   });
 
   it("the read-only bootstrap path sees the handoff", () => {
@@ -126,7 +177,247 @@ describe("Session handoffs", () => {
   it("omits the section when there is no handoff", () => {
     const brief = service.getSessionBrief();
     expect(brief.markdown).not.toContain("Where we left off");
+    expect(brief.markdown).not.toContain("## Last handoff (closed)");
     expect(brief.handoff ?? null).toBeNull();
+    expect(brief.lastHandoff ?? null).toBeNull();
+  });
+});
+
+describe("Handoff history and search", () => {
+  let service: MemoryService;
+  let project: string;
+
+  beforeEach(() => {
+    project = tempDir("handoff-history");
+    service = new MemoryService({ dbPath: ":memory:", projectRoot: project });
+  });
+
+  afterEach(() => {
+    service.close(true);
+  });
+
+  it("searches through FTS5 across superseded and closed handoffs", () => {
+    const first = service.saveHandoff({
+      goal: "Rotate auth tokens",
+      state: "Refresh path is broken",
+      nextSteps: ["Fix token refresh", "Add rotation test"],
+      openQuestions: ["Rotate on every refresh?"],
+    });
+    const second = service.saveHandoff({
+      goal: "Ship billing",
+      state: "Waiting on the invoice webhook",
+      blockers: ["Tax service sandbox"],
+    });
+    expect(service.closeHandoff()).toBe(true);
+
+    const previous = service.getHandoff(first.id)!;
+    expect(previous.status).toBe("superseded");
+    expect(previous.superseded_by).toBe(second.id);
+
+    const tokenResults = service.searchHandoffs({ query: "token" });
+    expect(tokenResults.map((result) => result.id)).toContain(first.id);
+    expect(typeof tokenResults[0].rank).toBe("number");
+
+    // next_steps and open_questions are indexed as well as goal and state.
+    expect(
+      service.searchHandoffs({ query: "rotation test" }).map((r) => r.id)
+    ).toContain(first.id);
+    expect(
+      service.searchHandoffs({ query: "every refresh" }).map((r) => r.id)
+    ).toContain(first.id);
+
+    // A closed handoff is still part of the searchable thread.
+    expect(
+      service.searchHandoffs("invoice").map((result) => result.id)
+    ).toContain(second.id);
+
+    // Prefix fallback covers partial words the index does not tokenize.
+    expect(
+      service.searchHandoffs({ query: "invoi" }).map((result) => result.id)
+    ).toContain(second.id);
+
+    // Substring fallback covers infixes, while LIKE wildcards are escaped.
+    expect(
+      service.searchHandoffs({ query: "oic" }).map((result) => result.id)
+    ).toContain(second.id);
+    expect(service.searchHandoffs({ query: "%" })).toHaveLength(0);
+
+    // Explicit status filters narrow the history.
+    expect(service.searchHandoffs({ query: "token", status: "active" })).toHaveLength(0);
+    expect(
+      service.searchHandoffs({ query: "token", status: "superseded" })[0]?.id
+    ).toBe(first.id);
+    expect(
+      service.searchHandoffs({ query: "invoice", status: "closed" })[0]?.id
+    ).toBe(second.id);
+  });
+
+  it("lists the full history on request while keeping active as the default", () => {
+    const first = service.saveHandoff({ goal: "First", state: "One" });
+    const second = service.saveHandoff({ goal: "Second", state: "Two" });
+    service.closeHandoff();
+
+    expect(service.listHandoffs()).toHaveLength(0);
+    expect(service.listHandoffs({ includeSuperseded: true })).toHaveLength(2);
+    expect(service.listHandoffs({ status: "all" })).toHaveLength(2);
+    expect(service.listHandoffs({ status: "closed" }).map((h) => h.id)).toEqual([
+      second.id,
+    ]);
+    expect(
+      service.listHandoffs({ includeClosed: true }).map((h) => h.id)
+    ).toEqual(expect.arrayContaining([first.id, second.id]));
+  });
+
+  it("scopes history and search to the current project", () => {
+    const otherProject = tempDir("handoff-other");
+    const otherService = new MemoryService({
+      dbPath: ":memory:",
+      projectRoot: otherProject,
+    });
+    try {
+      service.saveHandoff({ goal: "Shared word alpha", state: "Current" });
+      const otherHandoff = otherService.saveHandoff({
+        goal: "Shared word alpha",
+        state: "Other project",
+      });
+      expect(service.searchHandoffs({ query: "alpha" }).map((r) => r.id)).not.toContain(
+        otherHandoff.id
+      );
+      expect(service.listHandoffs({ status: "all" }).map((h) => h.project_id)).toEqual([
+        service.currentProject.id,
+      ]);
+    } finally {
+      otherService.close(true);
+    }
+  });
+});
+
+describe("Handoff history CLI and MCP", () => {
+  it("exposes list, search and show through the CLI", async () => {
+    const project = tempDir("handoff-cli");
+    const dbPath = path.join(project, "memory.db");
+    const service = new MemoryService({ dbPath, projectRoot: project });
+    let firstId = "";
+    try {
+      firstId = service.saveHandoff({
+        goal: "Recover the auth thread",
+        state: "Token refresh broken",
+        nextSteps: ["Repair refresh flow"],
+      }).id;
+      service.saveHandoff({
+        goal: "Billing cleanup",
+        state: "Invoice mapping pending",
+      });
+      service.closeHandoff();
+    } finally {
+      service.close(true);
+    }
+
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await handleMemoryCommand(
+        "handoff",
+        { "--db": dbPath, "--project": project, "--json": true },
+        ["list"]
+      );
+      const listed = JSON.parse(log.mock.calls.at(-1)!.join(" ")) as Array<{
+        id: string;
+        status: string;
+      }>;
+      expect(listed).toHaveLength(2);
+      expect(listed.map((entry) => entry.status)).toEqual(
+        expect.arrayContaining(["superseded", "closed"])
+      );
+
+      log.mockClear();
+      await handleMemoryCommand(
+        "handoff",
+        { "--db": dbPath, "--project": project, "--json": true },
+        ["search", "token", "refresh"]
+      );
+      const results = JSON.parse(log.mock.calls.at(-1)!.join(" ")) as Array<{
+        id: string;
+        rank: number;
+      }>;
+      expect(results[0]?.id).toBe(firstId);
+      expect(typeof results[0]?.rank).toBe("number");
+
+      log.mockClear();
+      await handleMemoryCommand(
+        "handoff",
+        { "--db": dbPath, "--project": project, "--json": true },
+        ["show", firstId]
+      );
+      const shown = JSON.parse(log.mock.calls.at(-1)!.join(" ")) as {
+        id: string;
+        goal: string;
+      };
+      expect(shown.id).toBe(firstId);
+      expect(shown.goal).toBe("Recover the auth thread");
+
+      log.mockClear();
+      await handleMemoryCommand(
+        "handoff",
+        { "--db": dbPath, "--project": project, "--json": true },
+        ["status"]
+      );
+      const status = JSON.parse(log.mock.calls.at(-1)!.join(" ")) as null;
+      expect(status).toBeNull();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("exposes list and search through muninn_handoff actions", async () => {
+    const project = tempDir("handoff-mcp");
+    const service = new MemoryService({ dbPath: ":memory:", projectRoot: project });
+    try {
+      const saved = (await TOOL_REGISTRY.muninn_handoff.handler(service, {
+        action: "checkpoint",
+        goal: "Recover the auth thread",
+        state: "Token refresh broken",
+        nextSteps: ["Repair refresh flow"],
+      })) as { handoff: { id: string } };
+      await TOOL_REGISTRY.muninn_handoff.handler(service, {
+        action: "checkpoint",
+        goal: "Billing cleanup",
+        state: "Invoice mapping pending",
+      });
+      await TOOL_REGISTRY.muninn_handoff.handler(service, { action: "close" });
+
+      const listed = (await TOOL_REGISTRY.muninn_handoff.handler(service, {
+        action: "list",
+      })) as { handoffs: Array<{ id: string; status: string }>; count: number };
+      expect(listed.handoffs).toHaveLength(2);
+      expect(listed.count).toBe(2);
+
+      const searched = (await TOOL_REGISTRY.muninn_handoff.handler(service, {
+        action: "search",
+        query: "token refresh",
+      })) as {
+        results: Array<{ id: string }>;
+        handoffs: Array<{ id: string }>;
+      };
+      expect(searched.results[0]?.id).toBe(saved.handoff.id);
+      expect(searched.handoffs[0]?.id).toBe(saved.handoff.id);
+
+      const shown = (await TOOL_REGISTRY.muninn_handoff.handler(service, {
+        action: "show",
+        id: saved.handoff.id,
+      })) as { handoff: { id: string } };
+      expect(shown.handoff.id).toBe(saved.handoff.id);
+
+      const status = (await TOOL_REGISTRY.muninn_handoff.handler(service, {
+        action: "status",
+      })) as {
+        handoff: null;
+        lastHandoff: { goal: string; status: string } | null;
+      };
+      expect(status.handoff).toBeNull();
+      expect(status.lastHandoff?.status).toBe("closed");
+    } finally {
+      service.close(true);
+    }
   });
 });
 

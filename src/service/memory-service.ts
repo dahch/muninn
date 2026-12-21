@@ -163,6 +163,8 @@ export interface SaveObservationInput {
   id?: string;
 }
 
+export type HandoffStatus = "active" | "superseded" | "closed";
+
 /**
  * A session handoff: the structured "where we left off" record a new session
  * reads before doing anything else. One handoff is active per project; saving a
@@ -194,7 +196,7 @@ export interface Handoff {
   project_id: string;
   goal: string;
   state: string;
-  status: "active" | "superseded" | "closed";
+  status: HandoffStatus;
   agent: string | null;
   session_id: string | null;
   branch: string | null;
@@ -203,8 +205,36 @@ export interface Handoff {
   next_steps: string[];
   decisions: string[];
   blockers: string[];
+  /** The handoff that replaced this one when it was superseded. */
+  superseded_by: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface ListHandoffsOptions {
+  projectId?: string | null;
+  project_id?: string | null;
+  allProjects?: boolean | null;
+  all_projects?: boolean | null;
+  limit?: number | null;
+  includeSuperseded?: boolean | null;
+  include_superseded?: boolean | null;
+  includeClosed?: boolean | null;
+  include_closed?: boolean | null;
+  includeAll?: boolean | null;
+  include_all?: boolean | null;
+  all?: boolean | null;
+  activeOnly?: boolean | null;
+  active_only?: boolean | null;
+  status?: HandoffStatus | "all" | string | null;
+}
+
+export interface HandoffSearchOptions extends ListHandoffsOptions {
+  query: string;
+}
+
+export interface HandoffSearchResult extends Handoff {
+  rank: number;
 }
 
 export interface SearchOptions {
@@ -401,6 +431,8 @@ export interface SessionBriefContent {
   related: SymbolNeighbor[];
   /** The project's active session handoff, when one exists. */
   handoff?: Handoff | null;
+  /** Most recent closed/superseded handoff, used only when no handoff is active. */
+  lastHandoff?: Handoff | null;
   /** Cross-project `scope = global` observations, when the store exists. */
   globalObservations?: Observation[];
   /** Derived code-graph fingerprint and freshness, when an index exists. */
@@ -472,11 +504,12 @@ export interface IMemoryService {
   saveHandoff(input: HandoffInput): Handoff;
   getActiveHandoff(projectId?: string): Handoff | null;
   getHandoff(id: string): Handoff | null;
-  listHandoffs(options?: {
-    projectId?: string;
-    limit?: number | null;
-    includeSuperseded?: boolean | null;
-  }): Handoff[];
+  listHandoffs(options?: ListHandoffsOptions): Handoff[];
+  searchHandoffs(options: HandoffSearchOptions): HandoffSearchResult[];
+  searchHandoffs(
+    query: string,
+    options?: Omit<HandoffSearchOptions, "query">
+  ): HandoffSearchResult[];
   closeHandoff(projectId?: string): boolean;
   getSessionBrief(options?: SessionBriefOptions): SessionBrief;
   syncToDisk(
@@ -990,7 +1023,7 @@ interface HandoffRow {
   project_id: string;
   goal: string;
   state: string;
-  status: "active" | "superseded" | "closed";
+  status: HandoffStatus;
   agent: string | null;
   session_id: string | null;
   branch: string | null;
@@ -999,9 +1032,14 @@ interface HandoffRow {
   next_steps: string | null;
   decisions: string | null;
   blockers: string | null;
+  superseded_by: string | null;
   created_at: string;
   updated_at: string;
 }
+
+const HANDOFF_COLUMNS = `id, project_id, goal, state, status, agent, session_id, branch,
+  files_touched, open_questions, next_steps, decisions, blockers, superseded_by,
+  created_at, updated_at`;
 
 function rowToHandoff(row: HandoffRow): Handoff {
   return {
@@ -1018,9 +1056,78 @@ function rowToHandoff(row: HandoffRow): Handoff {
     next_steps: parseJsonArray(row.next_steps),
     decisions: parseJsonArray(row.decisions),
     blockers: parseJsonArray(row.blockers),
+    superseded_by: row.superseded_by ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
+}
+
+/**
+ * Resolves which handoff statuses a listing or search should include.
+ * Explicit `status` wins; otherwise the legacy include flags apply, with
+ * `defaultStatuses` supplying the default for the caller (list vs search).
+ */
+function resolveHandoffStatuses(
+  options: ListHandoffsOptions | undefined,
+  defaultStatuses: HandoffStatus[] | null
+): HandoffStatus[] | null {
+  const rawStatus =
+    typeof options?.status === "string"
+      ? options.status.trim().toLowerCase()
+      : undefined;
+  if (rawStatus) {
+    if (rawStatus === "all") return null;
+    if (
+      rawStatus === "active" ||
+      rawStatus === "superseded" ||
+      rawStatus === "closed"
+    ) {
+      return [rawStatus];
+    }
+    throw new Error(
+      `Invalid handoff status "${options?.status}"; expected "active", "superseded", "closed" or "all"`
+    );
+  }
+  if (options?.all === true || options?.includeAll === true || options?.include_all === true) {
+    return null;
+  }
+  if (options?.activeOnly === true || options?.active_only === true) {
+    return ["active"];
+  }
+  const includeSuperseded =
+    options?.includeSuperseded ?? options?.include_superseded;
+  const includeClosed = options?.includeClosed ?? options?.include_closed;
+  if (includeSuperseded === true && includeClosed === false) {
+    return ["active", "superseded"];
+  }
+  if (includeSuperseded === true) return null;
+  if (includeClosed === true) {
+    return includeSuperseded === false
+      ? ["active", "closed"]
+      : ["active", "superseded", "closed"];
+  }
+  if (includeSuperseded === false || includeClosed === false) {
+    return ["active"];
+  }
+  return defaultStatuses;
+}
+
+function handoffStatusWhere(
+  statuses: HandoffStatus[] | null,
+  column: string
+): { clause: string; params: string[] } {
+  if (!statuses) return { clause: "", params: [] };
+  if (statuses.length === 1) {
+    return { clause: ` AND ${column} = ?`, params: [statuses[0]] };
+  }
+  return {
+    clause: ` AND ${column} IN (${statuses.map(() => "?").join(", ")})`,
+    params: statuses,
+  };
+}
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
 }
 
 function requireNonEmpty(value: string | null | undefined, label: string): string {
@@ -1322,6 +1429,29 @@ function buildSessionBriefMarkdown(content: SessionBriefContent): string {
         lines.push(`- \`${decision}\``);
       }
     }
+  } else if (content.lastHandoff) {
+    const handoff = content.lastHandoff;
+    const summaryMode = (content.detail ?? "summary") === "summary";
+    lines.push("", "## Last handoff (closed)");
+    lines.push(`- Goal: ${handoff.goal}`);
+    lines.push(
+      `- State: ${
+        summaryMode ? briefSummary(handoff.state, 250) : handoff.state
+      }`
+    );
+    if (handoff.next_steps.length > 0) {
+      const steps = summaryMode
+        ? handoff.next_steps.slice(0, 3)
+        : handoff.next_steps;
+      lines.push("", "### Next steps");
+      steps.forEach((step, index) => {
+        lines.push(`${index + 1}. ${summaryMode ? briefSummary(step, 100) : step}`);
+      });
+      if (steps.length < handoff.next_steps.length) {
+        lines.push(`- (+${handoff.next_steps.length - steps.length} more)`);
+      }
+    }
+    lines.push(`- Updated: ${handoff.updated_at}`);
   }
 
   if (content.globalObservations && content.globalObservations.length > 0) {
@@ -1715,13 +1845,12 @@ function assembleSessionBrief(
   }
 
   let handoff: Handoff | null = null;
+  let lastHandoff: Handoff | null = null;
   if (projectId) {
     try {
       const handoffRow = db
         .prepare<[string], HandoffRow>(
-          `SELECT id, project_id, goal, state, status, agent, session_id, branch,
-                  files_touched, open_questions, next_steps, decisions, blockers,
-                  created_at, updated_at
+          `SELECT ${HANDOFF_COLUMNS}
            FROM handoffs
            WHERE project_id = ? AND status = 'active'
            ORDER BY updated_at DESC, created_at DESC, rowid DESC
@@ -1729,9 +1858,22 @@ function assembleSessionBrief(
         )
         .get(projectId);
       handoff = handoffRow ? rowToHandoff(handoffRow) : null;
+      if (!handoff) {
+        const lastRow = db
+          .prepare<[string], HandoffRow>(
+            `SELECT ${HANDOFF_COLUMNS}
+             FROM handoffs
+             WHERE project_id = ? AND status IN ('closed', 'superseded')
+             ORDER BY updated_at DESC, created_at DESC, rowid DESC
+             LIMIT 1`
+          )
+          .get(projectId);
+        lastHandoff = lastRow ? rowToHandoff(lastRow) : null;
+      }
     } catch {
       // A database created before handoffs existed: the brief stays useful.
       handoff = null;
+      lastHandoff = null;
     }
   }
 
@@ -1799,6 +1941,7 @@ function assembleSessionBrief(
     symbols,
     related,
     handoff,
+    lastHandoff,
     globalObservations,
     codeGraph,
     counts,
@@ -2393,9 +2536,7 @@ export class MemoryService implements IMemoryService {
     if (!id || !id.trim()) return null;
     const row = this._db
       .prepare<[string], HandoffRow>(
-        `SELECT id, project_id, goal, state, status, agent, session_id, branch,
-                files_touched, open_questions, next_steps, decisions, blockers,
-                created_at, updated_at
+        `SELECT ${HANDOFF_COLUMNS}
          FROM handoffs WHERE id = ?`
       )
       .get(id.trim());
@@ -2407,9 +2548,7 @@ export class MemoryService implements IMemoryService {
     const target = projectId ?? this._currentProject.id;
     const row = this._db
       .prepare<[string], HandoffRow>(
-        `SELECT id, project_id, goal, state, status, agent, session_id, branch,
-                files_touched, open_questions, next_steps, decisions, blockers,
-                created_at, updated_at
+        `SELECT ${HANDOFF_COLUMNS}
          FROM handoffs
          WHERE project_id = ? AND status = 'active'
          ORDER BY updated_at DESC, created_at DESC, rowid DESC
@@ -2419,33 +2558,209 @@ export class MemoryService implements IMemoryService {
     return row ? rowToHandoff(row) : null;
   }
 
-  /** Recent handoffs, newest first, bounded. */
-  public listHandoffs(options?: {
-    projectId?: string;
-    limit?: number | null;
-    includeSuperseded?: boolean | null;
-  }): Handoff[] {
-    const target = options?.projectId ?? this._currentProject.id;
+  /**
+   * Recent handoffs, newest first, bounded. Defaults to the active record;
+   * `includeSuperseded`, `includeClosed`, `all`, `status: "all"` or an explicit
+   * `status` expose the full history.
+   */
+  public listHandoffs(options?: ListHandoffsOptions): Handoff[] {
+    const allProjects = options?.allProjects === true || options?.all_projects === true;
+    const target = allProjects
+      ? null
+      : options?.projectId ?? options?.project_id ?? this._currentProject.id;
     const rawLimit = options?.limit;
     const limit =
       typeof rawLimit === "number" && Number.isFinite(rawLimit) && rawLimit > 0
         ? Math.min(Math.floor(rawLimit), 200)
         : 20;
-    const statusFilter = options?.includeSuperseded
-      ? ""
-      : " AND status = 'active'";
+    const statuses = resolveHandoffStatuses(options, ["active"]);
+    const statusWhere = handoffStatusWhere(statuses, "status");
+    const conditions: string[] = [];
+    const params: Array<string | number> = [];
+    if (target) {
+      conditions.push("project_id = ?");
+      params.push(target);
+    }
+    if (statusWhere.clause) {
+      conditions.push(statusWhere.clause.replace(/^ AND /, ""));
+      params.push(...statusWhere.params);
+    }
+    const where =
+      conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+    params.push(limit);
     return this._db
-      .prepare<[string, number], HandoffRow>(
-        `SELECT id, project_id, goal, state, status, agent, session_id, branch,
-                files_touched, open_questions, next_steps, decisions, blockers,
-                created_at, updated_at
+      .prepare<Array<string | number>, HandoffRow>(
+        `SELECT ${HANDOFF_COLUMNS}
          FROM handoffs
-         WHERE project_id = ?${statusFilter}
+         ${where}
          ORDER BY updated_at DESC, created_at DESC, rowid DESC
          LIMIT ?`
       )
-      .all(target, limit)
+      .all(...params)
       .map(rowToHandoff);
+  }
+
+  /**
+   * Searches handoffs with the FTS5 index over goal, state, open questions and
+   * next steps. History is included by default (active, superseded and closed)
+   * because a closed handoff is still part of the thread; `status` or the
+   * include flags narrow it. Multi-term queries fall back to a prefix
+   * disjunction and, when the index finds nothing, to a substring scan.
+   */
+  public searchHandoffs(options: HandoffSearchOptions): HandoffSearchResult[];
+  public searchHandoffs(
+    query: string,
+    options?: Omit<HandoffSearchOptions, "query">
+  ): HandoffSearchResult[];
+  public searchHandoffs(
+    optionsOrQuery: HandoffSearchOptions | string,
+    maybeOptions?: Omit<HandoffSearchOptions, "query">
+  ): HandoffSearchResult[] {
+    const options: HandoffSearchOptions =
+      typeof optionsOrQuery === "string"
+        ? { ...(maybeOptions ?? {}), query: optionsOrQuery }
+        : optionsOrQuery;
+    const query = typeof options?.query === "string" ? options.query.trim() : "";
+    if (!query) return [];
+    const sanitized = sanitizeFtsQuery(query);
+    if (!sanitized) return [];
+    const plan = planSearchQuery(query, sanitized);
+    if (!plan) return [];
+
+    const rawLimit = options.limit;
+    const limit =
+      typeof rawLimit === "number" && Number.isFinite(rawLimit)
+        ? Math.min(Math.max(Math.floor(rawLimit), 1), 200)
+        : 10;
+    const allProjects =
+      options.allProjects === true || options.all_projects === true;
+    const projectId = allProjects
+      ? null
+      : options.projectId ?? options.project_id ?? this._currentProject.id;
+    const statuses = resolveHandoffStatuses(options, null);
+    const statusWhere = handoffStatusWhere(statuses, "h.status");
+
+    const runFts = (
+      ftsQuery: string
+    ): { rows: Array<HandoffRow & { rank: number }>; failed: boolean } => {
+      const conditions = ["handoffs_fts MATCH ?"];
+      const params: Array<string | number> = [ftsQuery];
+      if (projectId) {
+        conditions.push("h.project_id = ?");
+        params.push(projectId);
+      }
+      if (statusWhere.clause) {
+        conditions.push(statusWhere.clause.replace(/^ AND /, ""));
+        params.push(...statusWhere.params);
+      }
+      params.push(limit);
+      const sql = `
+        SELECT h.id, h.project_id, h.goal, h.state, h.status, h.agent,
+               h.session_id, h.branch, h.files_touched, h.open_questions,
+               h.next_steps, h.decisions, h.blockers, h.superseded_by,
+               h.created_at, h.updated_at,
+               bm25(handoffs_fts) AS rank
+        FROM handoffs_fts
+        JOIN handoffs h ON h.rowid = handoffs_fts.rowid
+        WHERE ${conditions.join(" AND ")}
+        ORDER BY rank ASC, h.updated_at DESC, h.rowid DESC
+        LIMIT ?
+      `;
+      try {
+        return {
+          rows: this._db
+            .prepare<Array<string | number>, HandoffRow & { rank: number }>(sql)
+            .all(...params),
+          failed: false,
+        };
+      } catch (err: unknown) {
+        if (isFatalSqliteError(err)) throw err;
+        return { rows: [], failed: true };
+      }
+    };
+
+    const exact = runFts(plan.exact);
+    let rows = exact.rows;
+    if (
+      !exact.failed &&
+      (rows.length === 0 || (plan.multiTerm && rows.length < limit))
+    ) {
+      const broad = runFts(plan.broad);
+      if (!broad.failed) rows = mergeSearchRows(rows, broad.rows);
+    }
+    if (rows.length === 0) {
+      rows = this.searchHandoffsSubstring({
+        terms: plan.terms,
+        projectId,
+        statusWhere,
+        limit,
+      });
+    }
+    return rows.slice(0, limit).map((row) => ({
+      ...rowToHandoff(row),
+      rank: row.rank,
+    }));
+  }
+
+  private searchHandoffsSubstring(options: {
+    terms: string[];
+    projectId: string | null;
+    statusWhere: { clause: string; params: string[] };
+    limit: number;
+  }): Array<HandoffRow & { rank: number }> {
+    const terms = options.terms.filter(Boolean).slice(0, 8);
+    if (terms.length === 0) return [];
+    const columns = [
+      "goal",
+      "state",
+      "open_questions",
+      "next_steps",
+      "blockers",
+      "files_touched",
+      "decisions",
+      "branch",
+    ];
+    const termClauses: string[] = [];
+    const params: Array<string | number> = [];
+    for (const term of terms) {
+      const pattern = `%${escapeLike(term.toLocaleLowerCase())}%`;
+      const likeClauses = columns.map((column) => {
+        params.push(pattern);
+        return `lower(h.${column}) LIKE ? ESCAPE '\\'`;
+      });
+      termClauses.push(`(${likeClauses.join(" OR ")})`);
+    }
+    const conditions = [`(${termClauses.join(" OR ")})`];
+    if (options.projectId) {
+      conditions.push("h.project_id = ?");
+      params.push(options.projectId);
+    }
+    if (options.statusWhere.clause) {
+      conditions.push(options.statusWhere.clause.replace(/^ AND /, ""));
+      params.push(...options.statusWhere.params);
+    }
+    params.push(options.limit);
+    try {
+      const rows = this._db
+        .prepare<Array<string | number>, HandoffRow>(
+          `SELECT h.id, h.project_id, h.goal, h.state, h.status, h.agent,
+                  h.session_id, h.branch, h.files_touched, h.open_questions,
+                  h.next_steps, h.decisions, h.blockers, h.superseded_by,
+                  h.created_at, h.updated_at
+           FROM handoffs h
+           WHERE ${conditions.join(" AND ")}
+           ORDER BY h.updated_at DESC, h.created_at DESC, h.rowid DESC
+           LIMIT ?`
+        )
+        .all(...params);
+      return rows.map((row, index) => ({
+        ...row,
+        rank: 1_000 + index / 1_000,
+      }));
+    } catch (err: unknown) {
+      if (isFatalSqliteError(err)) throw err;
+      return [];
+    }
   }
 
   /** Marks the project's active handoff as closed. Returns whether one changed. */
@@ -3881,17 +4196,13 @@ export class MemoryService implements IMemoryService {
       options?.allProjects === true
         ? this._db
             .prepare<[], HandoffRow>(
-              `SELECT id, project_id, goal, state, status, agent, session_id, branch,
-                      files_touched, open_questions, next_steps, decisions, blockers,
-                      created_at, updated_at
+              `SELECT ${HANDOFF_COLUMNS}
                FROM handoffs ORDER BY created_at ASC`
             )
             .all()
         : this._db
             .prepare<[string], HandoffRow>(
-              `SELECT id, project_id, goal, state, status, agent, session_id, branch,
-                      files_touched, open_questions, next_steps, decisions, blockers,
-                      created_at, updated_at
+              `SELECT ${HANDOFF_COLUMNS}
                FROM handoffs WHERE project_id = ? ORDER BY created_at ASC`
             )
             .all(targetProjectId);
@@ -3912,6 +4223,7 @@ export class MemoryService implements IMemoryService {
           next_steps: parseJsonArray(row.next_steps),
           decisions: parseJsonArray(row.decisions),
           blockers: parseJsonArray(row.blockers),
+          superseded_by: row.superseded_by ?? null,
           created_at: row.created_at,
           updated_at: row.updated_at,
         })
@@ -4015,8 +4327,8 @@ export class MemoryService implements IMemoryService {
         `INSERT OR IGNORE INTO handoffs
            (id, project_id, goal, state, status, agent, session_id, branch,
             files_touched, open_questions, next_steps, decisions, blockers,
-            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            superseded_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
 
       for (const line of rawLines) {
@@ -4064,6 +4376,7 @@ export class MemoryService implements IMemoryService {
             toJsonArray(record.next_steps),
             toJsonArray(record.decisions),
             toJsonArray(record.blockers),
+            record.superseded_by ?? record.supersededBy ?? null,
             record.created_at ?? new Date().toISOString(),
             record.updated_at ?? record.created_at ?? new Date().toISOString()
           );

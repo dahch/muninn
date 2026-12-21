@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Handoff history and full-text search.** Closed and superseded handoffs no longer disappear when
+  the active record retires: `muninn memory handoff list|history|search <query>|show <id>` and the
+  `muninn_handoff` MCP actions `list|history|search|show` browse the project thread with BM25
+  ranking from the existing `handoffs_fts` index (goal, state, open questions, next steps), with a
+  prefix and substring fallback. Handoff records now include `superseded_by` so the chain remains
+  traversable, snapshots preserve it, and `status` points to the most recent closed handoff when
+  none is active. With no active handoff, the session brief renders `## Last handoff (closed)` with
+  its goal, state, next steps and update time instead of dropping continuity entirely.
 - **Code graph call edges cover JS/TS binding patterns.** Tier A extraction now records calls inside
   `const`/`let`/`var` initializers, local function aliases, callbacks passed as arguments,
   object-literal method bindings and passed objects, renamed namespace/object destructuring, and
