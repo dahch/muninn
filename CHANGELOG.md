@@ -4,6 +4,19 @@
 
 ### Added
 
+- **Scope precedence and memory promotion.** Valid scopes remain `project` and `global`, and chain
+  identity stays `(key, category, scope)`. For the same `(topicKey, category)`, an active `project`
+  entry now shadows the active `global` entry in effective views (`muninn memory search`,
+  `muninn_search`, `muninn_context`, and the session brief): the shadowed global is hidden by
+  default and shown only with `--all-scopes` (CLI) or `includeShadowed` (MCP), marked
+  `shadowed by project` and carrying `shadowed: true` + `shadowedBy: <project id>` in JSON. Raw
+  `muninn memory list` and `list --history` still show everything. The new
+  `muninn memory promote <key> [--category <cat>] [--reason <text>] [--json]` copies the single
+  active project entry to global scope with the same title, content and tags (the project entry is
+  untouched), supersedes the active global entry when present, records `promoted-from: project:<id>`
+  / `agent: muninn-promote` / `promote-reason:` provenance, and is an informative no-op when the
+  active global already matches. Missing, duplicate or category-ambiguous entries fail clearly and
+  ask for `--category`.
 - **Memory diff, append-only revert and chain integrity.** `muninn memory diff <key>` resolves the
   chronological version chain for `(key, category, scope)` from `supersedes`/`superseded_by` and
   prints a readable unified diff (default: previous version vs latest) with `--from`/`--to`

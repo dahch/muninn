@@ -25,6 +25,7 @@ const ADVERTISED_ALIASES = new Set([
   "supersedes_key",
   "supersedes_topic_key",
   "include_superseded",
+  "include_shadowed",
   "config_file",
 ]);
 
@@ -94,6 +95,7 @@ const ADVERTISED_FIELDS: Record<string, string[]> = {
     "limit",
     "allProjects",
     "includeSuperseded",
+    "includeShadowed",
     "detail",
   ],
   muninn_context: [
@@ -102,9 +104,16 @@ const ADVERTISED_FIELDS: Record<string, string[]> = {
     "topicKey",
     "allProjects",
     "includeSuperseded",
+    "includeShadowed",
     "detail",
   ],
-  muninn_bootstrap: ["paths", "budgetChars", "expandGraph", "detail"],
+  muninn_bootstrap: [
+    "paths",
+    "budgetChars",
+    "expandGraph",
+    "detail",
+    "includeShadowed",
+  ],
 };
 
 export function compactToolSchema(

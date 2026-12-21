@@ -327,6 +327,7 @@ Executes BM25 full-text keyword searches across observations:
   rank and a bounded excerpt with at most five entity identifiers; `detail: "full"` returns whole
   bodies.
 - **Project Scoping**: Searches default to `currentProject.id`. Scoping can be overridden with an explicit `projectId` / `project_id`, or expanded globally with `allProjects: true`.
+- **Scope Precedence**: For the same `(topicKey, category)`, an active `project` entry shadows the active `global` entry from the cross-project store. Shadowed globals are omitted by default; `includeShadowed: true` (which implies `includeGlobal`) returns them annotated with `shadowed: true` and `shadowedBy: <project observation id>`. Resolution lives in one shared service helper (`src/service/scope-precedence.ts`) reused by search, context and the session brief.
 - **Entity Attachment**: Hydrates linked entities for all matching observations via `_fetchEntitiesForObservations`.
 - **Lifecycle Filter**: Excludes `superseded` observations at query time by default. `includeSuperseded: true` includes both statuses and results expose `status` and `superseded_by`.
 - **Limit Clamping**: Limits are clamped between `1` and `500` (default: `10`).
@@ -338,6 +339,7 @@ Retrieves recent observations for context window injection:
 - **Chronological Ordering**: Ordered by `updated_at DESC, created_at DESC`.
 - **Performance Optimization**: Accelerated by the compound index `idx_observations_project_updated ON observations(project_id, updated_at DESC, created_at DESC)`.
 - **Filters**: Supports filtering by `category`, `topicKey` / `topic_key`, and `projectId` / `project_id` (or `allProjects: true`).
+- **Scope Precedence**: Global entries included through `includeGlobal` are resolved through the same shared helper: a global with the same `(topicKey, category)` as an active project entry is hidden unless `includeShadowed: true`, in which case it carries `shadowed: true` and `shadowedBy: <project id>`.
 - **Lifecycle Filter**: Excludes `superseded` observations at query time by default. `includeSuperseded: true` includes both statuses and exposes `status` and `superseded_by`.
 - **Chunked Entity Fetching (`_fetchEntitiesForObservations`)**:
   - Joins between observations and entities are loaded in batches of at most 500 observation IDs at a time (`WHERE oe.observation_id IN (?, ?, ...)`).
@@ -352,6 +354,7 @@ Lists observations across the project store and, when requested, the global stor
 - **Filters**: optional `key` (`topic_key`), `category`, and a bounded limit (default 20, maximum 500).
 - **Lifecycle**: active rows only by default; `includeSuperseded: true` includes both statuses. Every result carries `is_current = (status === 'active')` so a CLI/JSON consumer can label the current entry without re-deriving it.
 - **Ordering**: `updated_at DESC, created_at DESC` with a stable id tie-break across the two stores. Project rows have their linked entities hydrated; global rows carry an empty entity list.
+- **Raw Listing**: `listObservations` is intentionally raw (including `scope: "all"`): it does not apply project-over-global shadowing, and neither does `getObservationHistory`; effective views do.
 
 #### 3b. `getObservationHistory(key, options?): ObservationHistory`
 
@@ -625,12 +628,12 @@ The exported `MUNINN_TOOLS: Tool[]` array is dynamically generated from `TOOL_RE
 | Tool | Schema | Bounds & Validation Constraints | Handler Action |
 |---|---|---|---|
 | `muninn_save` | `MuninnSaveSchema` | - `category`: Enum (`decision`, `convention`, `discovery`, `bugfix`, `architecture`)<br>- `title`: Trimmed string, 1–1,000 chars<br>- `content`: Trimmed string, 1–1,000,000 chars<br>- `topicKey`: Optional trimmed string, max 256 chars<br>- `supersedes` / `supersedes_key`: Optional active key this entry replaces, max 256 chars<br>- `supersedesTopicKey` / `supersedes_topic_key`: Backwards-compatible aliases<br>- `symbols`: Optional array, max 500 items (string or `SymbolSchema`) | `service.saveObservation(input)` |
-| `muninn_search` | `MuninnSearchSchema` | - `query`: Trimmed string, 1–2,000 chars<br>- `category`: Optional category enum<br>- `limit`: Optional integer, 1–500, default: 10<br>- `allProjects`: Optional boolean<br>- `includeSuperseded` / `include_superseded`: Optional boolean, default `false` | `service.search(input)` |
-| `muninn_context` | `MuninnContextSchema` | - `limit`: Optional integer, 1–500, default: 20<br>- `category`: Optional category enum<br>- `topicKey`: Optional trimmed string, max 256 chars<br>- `allProjects`: Optional boolean<br>- `includeSuperseded` / `include_superseded`: Optional boolean, default `false` | `service.getContext(input)` |
+| `muninn_search` | `MuninnSearchSchema` | - `query`: Trimmed string, 1–2,000 chars<br>- `category`: Optional category enum<br>- `limit`: Optional integer, 1–500, default: 10<br>- `allProjects`: Optional boolean<br>- `includeSuperseded` / `include_superseded`: Optional boolean, default `false`<br>- `includeShadowed` / `include_shadowed`: Optional boolean, default `false` (shows shadowed globals marked with `shadowed: true` + `shadowedBy`; implies `includeGlobal`) | `service.search(input)` |
+| `muninn_context` | `MuninnContextSchema` | - `limit`: Optional integer, 1–500, default: 20<br>- `category`: Optional category enum<br>- `topicKey`: Optional trimmed string, max 256 chars<br>- `allProjects`: Optional boolean<br>- `includeSuperseded` / `include_superseded`: Optional boolean, default `false`<br>- `includeShadowed` / `include_shadowed`: Optional boolean, default `false`; implies `includeGlobal` | `service.getContext(input)` |
 | `muninn_link_symbol` | `MuninnLinkSymbolSchema` | - `observationId`: Trimmed string, min 1 char<br>- `symbol`: String (min 1 char) or `SymbolSchema` object | `service.linkSymbol(input.observationId, input.symbol)` |
 | `muninn_stats` | `MuninnStatsSchema` | - `allProjects`: Optional boolean (default: false) | `service.getStats(allProjects ? undefined : currentProject.id)` |
 | `muninn_inspect_symbol` | `MuninnInspectSymbolSchema` | - `symbol`: Trimmed string, 1–2,000 chars<br>- `projectId` / `project_id`: Optional trimmed string | `service.inspectSymbol(symbol, projectId)` returning symbol definition, file location, incoming/outgoing dependencies, a bounded depth-1 neighbor traversal, and linked observations |
-| `muninn_bootstrap` | `MuninnBootstrapSchema` | - `paths`: Optional array of 1–20 trimmed path strings (max 4,096 chars each)<br>- `budgetChars` / `budget_chars`: Optional positive integer, max 20,000, default 8,000, or `"all"` for the complete brief<br>- `all`: Optional boolean shorthand for `budgetChars: "all"`<br>- `expandGraph` / `expand_graph`: Optional boolean, default `true` | Read-only `readSessionBrief` (default server) or `service.getSessionBrief` (injected service); returns the shared Markdown directly rather than JSON |
+| `muninn_bootstrap` | `MuninnBootstrapSchema` | - `paths`: Optional array of 1–20 trimmed path strings (max 4,096 chars each)<br>- `budgetChars` / `budget_chars`: Optional positive integer, max 20,000, default 8,000, or `"all"` for the complete brief<br>- `all`: Optional boolean shorthand for `budgetChars: "all"`<br>- `expandGraph` / `expand_graph`: Optional boolean, default `true`<br>- `includeShadowed` / `include_shadowed`: Optional boolean, default `false` (shows shadowed global preferences marked `shadowed by project`) | Read-only `readSessionBrief` (default server) or `service.getSessionBrief` (injected service); returns the shared Markdown directly rather than JSON |
 | `muninn_handoff` | `MuninnHandoffSchema` | `action`: `checkpoint` | `end` | `status` | `close` | `list` | `history` | `search` | `show`; goal and state validated when writing | `service.saveHandoff` / `getActiveHandoff` / `listHandoffs` / `searchHandoffs`; renders or searches the continuity record (§8.3) |
 | `muninn_project` | `MuninnProjectSchema` | `action`: `status` | `list` | `use` | `index`; optional `path`, `full` | Server-level handler: `use` pins the project and reopens the service, `index` refreshes the graph (§8.5) |
 | `muninn_explore` | `MuninnExploreSchema` | `question`, optional `paths`, `budget`, `limit` | `buildExplore`: budgeted Markdown with source, callers, callees and related decisions (ADR-23) |
@@ -769,7 +772,8 @@ flowchart TD
   - Resolves query from `positionals[0]` or `--query <text>`.
   - If query is absent or empty whitespace: prints `chalk.red("Error: Search query is required.")` and sets `process.exitCode = 1`.
   - Filters by `--category` and `--limit` (floors fractional numbers via `Math.floor`, falling back to `10` on negative or invalid limits).
-  - Queries `service.search({ query, category, limit })`.
+  - `--global` includes the global store; `--all-scopes` implies `--global` and also shows global entries shadowed by a project entry, marked `(shadowed by project)`.
+  - Queries `service.search({ query, category, limit, includeGlobal, includeShadowed })`.
   - Formats output with ANSI styling:
     - Bold category badge: `[DECISION]`, `[CONVENTION]`, `[BUGFIX]`, `[ARCHITECTURE]`, `[DISCOVERY]`
     - Observation title and BM25 rank score: `(score: 0.123)`
@@ -834,6 +838,23 @@ flowchart TD
     `Revert reason: ...` when the destination version carries the tag. `--json` prints the service
     result object.
 
+#### 2e. `muninn memory promote <key> [--category <cat>] [--reason <text>] [--json]`
+- **Purpose**: Copies the active project entry for `(key, category)` to the global store.
+- **Workflow**:
+  - Resolves the single active project entry for the key; multiple project categories require
+    `--category`; zero or more than one active project entry in the chosen category is an error.
+  - Copies title, content and tags unchanged (without rewriting the text) and keeps the project
+    entry active. The global entry records `promoted-from: project:<project id>` and
+    `agent: "muninn-promote"`; `--reason` adds a `promote-reason: <text>` tag.
+  - When an active global entry exists for `(key, category)`, it is superseded append-only through
+    the normal save path (global chain `v1 → v2`); if its title, content and tags already match the
+    promoted payload, the command is an informative no-op. Ambiguous global categories (for the
+    same key in another category) also require `--category` instead of mixing chains; multiple
+    active global entries in the same category are a conflict.
+  - `--json` prints the service result (`key`, `category`, `source`, `changed`, `observation`,
+    `superseded`, `reason`, `message`); human output prints a green success line or the no-op
+    message.
+
 #### 3. `muninn memory sync [--import]`
 - **Purpose**: Exports observations to the portable `memories.jsonl` or imports them from an existing `.jsonl` file.
 - **Workflow**:
@@ -866,7 +887,8 @@ flowchart TD
 - **Workflow**:
   - Parses comma-separated `--paths` (at most 20) and an optional `--budget`: a positive integer
     (maximum 20,000; the service default is 8,000) or `all`. `--all` is the boolean shorthand for
-    `--budget all`.
+    `--budget all`. `--all-scopes` includes shadowed global preferences marked `(shadowed by
+    project)`.
   - Calls `readSessionBrief({ dbPath, projectRoot, paths, budgetChars })` directly, without
     constructing a writable `MemoryService`.
   - Prints exactly `brief.markdown` to stdout. Missing/corrupt databases produce an empty,
@@ -1598,6 +1620,23 @@ service bound to that store, so the project database never mixes scopes. The bri
 store read-only and renders a "Global preferences" section after identity and handoff; search and
 context include it only when includeGlobal is requested. A missing or corrupt global database is
 treated as "no global memory" and never breaks a project brief.
+
+**Scope precedence.** Valid scopes are `project` and `global`; chain identity remains
+`(key, category, scope)` and storage does not change. For the same `(topicKey, category)`, an active
+`project` entry shadows the active `global` entry. One service-level helper
+(`src/service/scope-precedence.ts`: `buildScopeShadowIndex` + `applyScopePrecedence`) implements
+the rule and is reused by `search`, `getContext`, `getSessionBrief` and the read-only
+`readSessionBrief` assembly. Effective views omit shadowed globals by default; `includeShadowed`
+(which implies `includeGlobal` in search/context) keeps them annotated with `shadowed: true` and
+`shadowedBy: <project observation id>`. Human CLI/brief output marks them `shadowed by project`.
+Raw `listObservations` and `getObservationHistory` do not resolve precedence and keep showing
+every entry. `MemoryService.promoteObservation` (CLI `muninn memory promote`) copies the single
+active project entry for `(key, category)` to global without touching the project entry, keeps
+title/content/tags unchanged, adds `promoted-from: project:<id>`, `agent: muninn-promote` and an
+optional `promote-reason:` tag, supersedes the active global entry when present, treats an
+already-identical global entry as an informative no-op, and rejects zero/multiple active project
+entries, ambiguous project categories, conflicting global entries and an active global entry for
+the same key in another category (asking for `--category`).
 
 ### 8.8 Snapshots and portability
 

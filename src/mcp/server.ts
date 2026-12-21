@@ -234,6 +234,18 @@ export const MuninnSearchSchema = z.object({
     .boolean()
     .nullish()
     .describe("Whether to include cross-project global observations (default false, snake_case)"),
+  includeShadowed: z
+    .boolean()
+    .nullish()
+    .describe(
+      "Whether to include global observations shadowed by an active project entry with the same key and category (default false); implies includeGlobal"
+    ),
+  include_shadowed: z
+    .boolean()
+    .nullish()
+    .describe(
+      "Whether to include global observations shadowed by an active project entry with the same key and category (default false, snake_case)"
+    ),
   detail: DetailSchema,
   match: z
     .enum(["smart", "all"])
@@ -282,6 +294,18 @@ export const MuninnContextSchema = z.object({
     .boolean()
     .nullish()
     .describe("Whether to include cross-project global observations (default false, snake_case)"),
+  includeShadowed: z
+    .boolean()
+    .nullish()
+    .describe(
+      "Whether to include global observations shadowed by an active project entry with the same key and category (default false); implies includeGlobal"
+    ),
+  include_shadowed: z
+    .boolean()
+    .nullish()
+    .describe(
+      "Whether to include global observations shadowed by an active project entry with the same key and category (default false, snake_case)"
+    ),
   detail: DetailSchema,
 });
 
@@ -450,6 +474,18 @@ export const MuninnBootstrapSchema = z.object({
     .boolean()
     .nullish()
     .describe("Whether to include bounded dependency neighbors (default true, snake_case)"),
+  includeShadowed: z
+    .boolean()
+    .nullish()
+    .describe(
+      "Whether to include global preferences shadowed by a project entry, marked as shadowed (default false)"
+    ),
+  include_shadowed: z
+    .boolean()
+    .nullish()
+    .describe(
+      "Whether to include global preferences shadowed by a project entry, marked as shadowed (default false, snake_case)"
+    ),
 });
 
 export type MuninnBootstrapInput = z.infer<typeof MuninnBootstrapSchema>;
@@ -900,6 +936,7 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
         budgetChars: briefBudgetFromInput(input),
         expandGraph: input.expandGraph ?? input.expand_graph,
         detail: input.detail ?? undefined,
+        includeShadowed: input.includeShadowed ?? input.include_shadowed ?? undefined,
       }).markdown,
   },
   muninn_handoff: {
@@ -1274,6 +1311,8 @@ const BOOLEAN_ARG_KEYS = new Set([
   "include_closed",
   "includeGlobal",
   "include_global",
+  "includeShadowed",
+  "include_shadowed",
   "expandGraph",
   "expand_graph",
   "full",
@@ -1385,6 +1424,12 @@ export function normalizeArgs(
     normalized.includeSuperseded === undefined
   ) {
     normalized.includeSuperseded = normalized.include_superseded;
+  }
+  if (
+    normalized.include_shadowed !== undefined &&
+    normalized.includeShadowed === undefined
+  ) {
+    normalized.includeShadowed = normalized.include_shadowed;
   }
   if (
     normalized.include_closed !== undefined &&
@@ -1888,6 +1933,7 @@ export function createMcpServer(
           paths: input.paths ?? undefined,
           budgetChars: briefBudgetFromInput(input),
           expandGraph: input.expandGraph ?? input.expand_graph,
+          includeShadowed: input.includeShadowed ?? input.include_shadowed ?? undefined,
         });
         return {
           content: [

@@ -19,6 +19,11 @@ import {
 } from "./memory-versioning.js";
 import { checkIndexFreshness } from "../graph/indexer.js";
 import {
+  applyScopePrecedence,
+  buildScopeShadowIndex,
+  type ScopeShadowable,
+} from "./scope-precedence.js";
+import {
   deriveProjectUid,
   globalMemoryDbPath,
   globalMemoryDir,
@@ -82,6 +87,10 @@ export interface SymbolInput {
 
 export interface ObservationWithEntities extends Observation {
   entities: Entity[];
+  /** Set only when a shadowed global entry is returned with `includeShadowed`. */
+  shadowed?: boolean;
+  /** Active project entry that shadows this global entry. */
+  shadowedBy?: string | null;
 }
 
 export type ObservationScope = "project" | "global";
@@ -260,6 +269,12 @@ export interface SearchOptions {
   /** Include `scope = global` observations from the cross-project store. */
   includeGlobal?: boolean | null;
   include_global?: boolean | null;
+  /**
+   * Include global observations shadowed by an active project entry with the
+   * same `(topicKey, category)`. Implies `includeGlobal`.
+   */
+  includeShadowed?: boolean | null;
+  include_shadowed?: boolean | null;
   limit?: number | null;
   /**
    * `smart` (default) runs the exact tier and falls back to prefix and substring
@@ -305,6 +320,28 @@ export interface ContextOptions {
   /** Include `scope = global` observations from the cross-project store. */
   includeGlobal?: boolean | null;
   include_global?: boolean | null;
+  /**
+   * Include global observations shadowed by an active project entry with the
+   * same `(topicKey, category)`. Implies `includeGlobal`.
+   */
+  includeShadowed?: boolean | null;
+  include_shadowed?: boolean | null;
+}
+
+export interface PromoteObservationOptions {
+  category?: string | null;
+  reason?: string | null;
+}
+
+export interface PromoteObservationResult {
+  key: string;
+  category: string;
+  source: ObservationWithEntities;
+  changed: boolean;
+  observation: ObservationWithEntities | null;
+  superseded: Observation | null;
+  reason: string | null;
+  message: string;
 }
 
 export interface SyncToDiskOptions {
@@ -403,6 +440,9 @@ export interface SessionBriefOptions {
   expandGraph?: boolean | null;
   /** "summary" (default) keeps the first 240 characters of each body. */
   detail?: SessionBriefDetail | null;
+  /** Show global preferences shadowed by a project entry, marked as shadowed. */
+  includeShadowed?: boolean | null;
+  include_shadowed?: boolean | null;
 }
 
 export interface SessionBriefRequest extends SessionBriefOptions {
@@ -431,6 +471,11 @@ export interface SessionBriefCounts {
   links: number | null;
 }
 
+export interface BriefGlobalObservation extends Observation {
+  shadowed?: boolean;
+  shadowedBy?: string | null;
+}
+
 export interface SessionBriefContent {
   project: SessionBriefProject;
   activeDecisions: {
@@ -446,7 +491,7 @@ export interface SessionBriefContent {
   /** Most recent closed/superseded handoff, used only when no handoff is active. */
   lastHandoff?: Handoff | null;
   /** Cross-project `scope = global` observations, when the store exists. */
-  globalObservations?: Observation[];
+  globalObservations?: BriefGlobalObservation[];
   /** Derived code-graph fingerprint and freshness, when an index exists. */
   codeGraph?: SessionBriefCodeGraph | null;
   counts: SessionBriefCounts;
@@ -500,6 +545,10 @@ export interface IMemoryService {
   ): ObservationHistory;
   diffObservation(key: string, options?: ObservationDiffOptions): ObservationDiffResult;
   revertObservation(key: string, options: RevertObservationOptions): RevertObservationResult;
+  promoteObservation(
+    key: string,
+    options?: PromoteObservationOptions
+  ): PromoteObservationResult;
   getTimeline(options?: TimelineOptions): TimelineEvent[];
   dedupObservations(options?: DedupOptions): DedupReport;
   linkSymbol(
@@ -1028,6 +1077,31 @@ function parseJsonArray(raw?: string | null): string[] {
   }
 }
 
+function normalizeTagList(tags: ReadonlyArray<string>): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const value of tags) {
+    const tag = String(value).trim();
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    result.push(tag);
+  }
+  return result;
+}
+
+function sameTagSet(
+  left: ReadonlyArray<string>,
+  right: ReadonlyArray<string>
+): boolean {
+  const a = new Set(normalizeTagList(left));
+  const b = new Set(normalizeTagList(right));
+  if (a.size !== b.size) return false;
+  for (const tag of a) {
+    if (!b.has(tag)) return false;
+  }
+  return true;
+}
+
 interface ObservationRowWithId extends Observation {
   row_id: number;
 }
@@ -1476,7 +1550,11 @@ function buildSessionBriefMarkdown(content: SessionBriefContent): string {
         : content.globalObservations;
     for (const observation of globals) {
       const firstLine = observation.content.split("\n").find((line) => line.trim()) ?? "";
-      lines.push(`- **${observation.title}** ` + `[${observation.category}] ${firstLine.slice(0, 140)}`);
+      const shadowed = observation.shadowed ? " (shadowed by project)" : "";
+      lines.push(
+        `- **${observation.title}** ` +
+          `[${observation.category}] ${firstLine.slice(0, 140)}${shadowed}`
+      );
     }
   }
 
@@ -1693,7 +1771,8 @@ function assembleSessionBrief(
   budgetChars: SessionBriefBudget,
   notes: string[],
   expandGraph: boolean = true,
-  detail: SessionBriefDetail = "summary"
+  detail: SessionBriefDetail = "summary",
+  includeShadowed: boolean = false
 ): SessionBrief {
   // "all" lifts every cap, not just the character budget: a caller asking for
   // the complete brief must not silently lose the tail of each section either.
@@ -1891,7 +1970,7 @@ function assembleSessionBrief(
     }
   }
 
-  let globalObservations: Observation[] = [];
+  let globalObservations: BriefGlobalObservation[] = [];
   try {
     const globalDb = getReadOnlyDatabase(globalMemoryDbPath());
     try {
@@ -1903,7 +1982,7 @@ function assembleSessionBrief(
                   created_at, updated_at
            FROM observations
            WHERE scope = 'global' AND status = 'active'
-           ORDER BY updated_at DESC, created_at DESC, rowid DESC${unbounded ? "" : " LIMIT 8"}`
+           ORDER BY updated_at DESC, created_at DESC, rowid DESC${unbounded ? "" : " LIMIT 64"}`
         )
         .all();
     } finally {
@@ -1911,6 +1990,31 @@ function assembleSessionBrief(
     }
   } catch {
     globalObservations = [];
+  }
+
+  let projectShadowRows: ScopeShadowable[] = [];
+  if (projectId) {
+    try {
+      projectShadowRows = db
+        .prepare<[string], ScopeShadowable>(
+          `SELECT id, category, topic_key, status, scope
+           FROM observations
+           WHERE project_id = ? AND status = 'active' AND scope = 'project'
+             AND topic_key IS NOT NULL
+           ORDER BY updated_at DESC, created_at DESC, rowid DESC`
+        )
+        .all(projectId);
+    } catch {
+      projectShadowRows = [];
+    }
+  }
+  globalObservations = applyScopePrecedence(
+    globalObservations,
+    buildScopeShadowIndex(projectShadowRows),
+    { includeShadowed }
+  );
+  if (!unbounded && globalObservations.length > 8) {
+    globalObservations = globalObservations.slice(0, 8);
   }
 
   let codeGraph: SessionBriefCodeGraph | null = null;
@@ -2040,7 +2144,8 @@ export function readSessionBrief(
         budgetChars,
         [],
         expandGraph,
-        resolveSessionBriefDetail(request.detail, budgetChars)
+        resolveSessionBriefDetail(request.detail, budgetChars),
+        request.includeShadowed === true || request.include_shadowed === true
       );
     } catch (err) {
       return buildUnavailableSessionBrief(
@@ -2077,7 +2182,8 @@ export function readSessionBrief(
       budgetChars,
       [],
       expandGraph,
-      resolveSessionBriefDetail(request.detail, budgetChars)
+      resolveSessionBriefDetail(request.detail, budgetChars),
+      request.includeShadowed === true || request.include_shadowed === true
     );
   } catch (err) {
     return buildUnavailableSessionBrief(
@@ -2928,6 +3034,12 @@ export class MemoryService implements IMemoryService {
     }
 
     const strictMatch = options.match === "all";
+    const includeShadowed =
+      options.includeShadowed === true || options.include_shadowed === true;
+    const includeGlobal =
+      includeShadowed ||
+      options.includeGlobal === true ||
+      options.include_global === true;
     const filter = this.searchFilter(options);
     const parsedLimit =
       typeof options?.limit === "number" && Number.isFinite(options.limit)
@@ -2971,13 +3083,18 @@ export class MemoryService implements IMemoryService {
       entities: entityMap.get(r.id) ?? [],
     }));
 
-    if (options.includeGlobal || options.include_global) {
+    if (includeGlobal) {
       const seen = new Set(results.map((result) => result.id));
-      for (const observation of this.readGlobalObservations(
-        Math.min(limit, 10),
-        options.query,
-        options.category ?? null
-      )) {
+      const resolvedGlobals = applyScopePrecedence(
+        this.readGlobalObservations(
+          Math.min(limit, 10),
+          options.query,
+          options.category ?? null
+        ),
+        this.projectShadowIndex(filter.projectId),
+        { includeShadowed }
+      );
+      for (const observation of resolvedGlobals) {
         if (seen.has(observation.id)) continue;
         results.push({
           ...observation,
@@ -3151,19 +3268,18 @@ export class MemoryService implements IMemoryService {
       params.push(topicKey);
     }
 
-    if (!options?.allProjects) {
-      const explicitProjectId =
-        options?.projectId !== undefined
-          ? options.projectId
-          : options?.project_id;
-      const targetProjectId =
-        explicitProjectId !== undefined
-          ? explicitProjectId
-          : this._currentProject.id;
-      if (targetProjectId) {
-        conditions.push("project_id = ?");
-        params.push(targetProjectId);
-      }
+    const explicitProjectId =
+      options?.projectId !== undefined
+        ? options.projectId
+        : options?.project_id;
+    const targetProjectId = options?.allProjects
+      ? null
+      : explicitProjectId !== undefined
+        ? explicitProjectId
+        : this._currentProject.id;
+    if (targetProjectId) {
+      conditions.push("project_id = ?");
+      params.push(targetProjectId);
     }
 
     const whereClause =
@@ -3204,13 +3320,28 @@ export class MemoryService implements IMemoryService {
       entities: entityMap.get(r.id) ?? [],
     }));
 
-    if (options?.includeGlobal || options?.include_global) {
+    const includeShadowed =
+      options?.includeShadowed === true || options?.include_shadowed === true;
+    const includeGlobal =
+      includeShadowed ||
+      options?.includeGlobal === true ||
+      options?.include_global === true;
+    if (includeGlobal) {
       const seen = new Set(results.map((result) => result.id));
-      for (const observation of this.readGlobalObservations(
+      let globals = this.readGlobalObservations(
         Math.min(limit, 10),
         undefined,
-        options.category ?? null
-      )) {
+        options?.category ?? null
+      );
+      if (topicKey !== undefined && topicKey !== null) {
+        globals = globals.filter((row) => row.topic_key === topicKey);
+      }
+      const resolvedGlobals = applyScopePrecedence(
+        globals,
+        this.projectShadowIndex(targetProjectId),
+        { includeShadowed }
+      );
+      for (const observation of resolvedGlobals) {
         if (seen.has(observation.id)) continue;
         results.push({ ...observation, entities: [] });
       }
@@ -3225,6 +3356,37 @@ export class MemoryService implements IMemoryService {
       return getReadOnlyDatabase(globalMemoryDbPath(this._env));
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Indexes active project-scope entries by `(category, topicKey)` for scope
+   * precedence. `projectId = null` (all-projects views) considers every project.
+   */
+  private projectShadowIndex(projectId: string | null): Map<string, string> {
+    const conditions = [
+      "status = 'active'",
+      "scope = 'project'",
+      "topic_key IS NOT NULL",
+      "topic_key != ''",
+    ];
+    const params: string[] = [];
+    if (projectId) {
+      conditions.push("project_id = ?");
+      params.push(projectId);
+    }
+    try {
+      const rows = this._db
+        .prepare<string[], ScopeShadowable>(
+          `SELECT id, category, topic_key, status, scope
+           FROM observations
+           WHERE ${conditions.join(" AND ")}
+           ORDER BY updated_at DESC, created_at DESC, rowid DESC`
+        )
+        .all(...params);
+      return buildScopeShadowIndex(rows);
+    } catch {
+      return new Map();
     }
   }
 
@@ -3639,6 +3801,204 @@ export class MemoryService implements IMemoryService {
       reason: reason || null,
       message: `Reverted key "${trimmedKey}" to v${target.version} (${target.id}): created v${chain.entries.length + 1} (${saved.id}) superseding v${activeIndex + 1} (${currentActive.id})`,
     };
+  }
+
+  /**
+   * Promotes the single active project observation for `(key, category)` to the
+   * global store, copying title, content and tags byte-for-byte and superseding
+   * the active global entry when one exists. The project entry is untouched.
+   * Provenance is recorded as `promoted-from: project:<id>` and
+   * `agent: muninn-promote`; `--reason` adds a `promote-reason:` tag.
+   * An active global entry with the same title, content and tags is an
+   * informative no-op, so repeating the command is idempotent.
+   */
+  public promoteObservation(
+    key: string,
+    options: PromoteObservationOptions = {}
+  ): PromoteObservationResult {
+    const trimmedKey = requireNonEmpty(key, "Topic key");
+    if (this.isGlobalProject()) {
+      throw new Error(
+        "Promote requires a project memory store; the service is bound to the global store"
+      );
+    }
+    const requestedCategory = this.normalizeChainCategory(options.category);
+    const reason =
+      typeof options.reason === "string" ? options.reason.trim() : "";
+
+    const projectSupersedes = observationColumnOrNull(this._db, "supersedes");
+    const projectRows = this._db
+      .prepare<[string, string], Observation>(
+        `SELECT id, project_id, category, title, content, topic_key, status,
+                superseded_by, ${projectSupersedes}, scope, agent, session_id, tags, files,
+                created_at, updated_at
+         FROM observations
+         WHERE project_id = ? AND scope = 'project' AND status = 'active' AND topic_key = ?
+         ORDER BY updated_at DESC, created_at DESC, rowid DESC`
+      )
+      .all(this._currentProject.id, trimmedKey);
+
+    if (projectRows.length === 0) {
+      throw new Error(
+        `No active project entry found for key "${trimmedKey}"; nothing to promote.`
+      );
+    }
+
+    let category = requestedCategory;
+    if (category) {
+      if (!projectRows.some((row) => row.category === category)) {
+        const available = [...new Set(projectRows.map((row) => row.category))]
+          .sort()
+          .join(", ");
+        throw new Error(
+          `No active project entry found for key "${trimmedKey}" in category "${category}" (available: ${available}); pass --category <cat> to choose one.`
+        );
+      }
+    } else {
+      const categories = [
+        ...new Set(projectRows.map((row) => row.category)),
+      ].sort();
+      if (categories.length > 1) {
+        throw new Error(
+          `Active project entries for key "${trimmedKey}" exist in multiple categories (${categories.join(", ")}); pass --category <cat>`
+        );
+      }
+      category = categories[0];
+    }
+    if (!category) {
+      throw new Error(
+        `No active project entry found for key "${trimmedKey}"; nothing to promote.`
+      );
+    }
+
+    const projectMatches = projectRows.filter(
+      (row) => row.category === category
+    );
+    if (projectMatches.length > 1) {
+      throw new Error(
+        `Multiple active project entries (${projectMatches
+          .map((row) => row.id)
+          .join(", ")}) exist for key "${trimmedKey}" in category "${category}"; resolve the conflict before promoting.`
+      );
+    }
+    const sourceRow = projectMatches[0];
+    const sourceEntityMap = this._fetchEntitiesForObservations([sourceRow.id]);
+    const source: ObservationWithEntities = {
+      ...sourceRow,
+      scope: sourceRow.scope ?? "project",
+      entities: sourceEntityMap.get(sourceRow.id) ?? [],
+    };
+
+    const globalRows = this.readActiveGlobalRowsForKey(trimmedKey);
+    const globalMatches = globalRows.filter((row) => row.category === category);
+    if (globalMatches.length > 1) {
+      throw new Error(
+        `Multiple active global entries (${globalMatches
+          .map((row) => row.id)
+          .join(", ")}) exist for key "${trimmedKey}" in category "${category}"; resolve the conflict before promoting.`
+      );
+    }
+    const existingGlobal = globalMatches[0] ?? null;
+
+    if (!requestedCategory) {
+      const otherGlobalCategories = [
+        ...new Set(
+          globalRows
+            .filter((row) => row.category !== category)
+            .map((row) => row.category)
+        ),
+      ].sort();
+      if (otherGlobalCategories.length > 0) {
+        throw new Error(
+          `Key "${trimmedKey}" has an active global entry in another category (${otherGlobalCategories.join(", ")}); pass --category <cat> to choose the chain explicitly.`
+        );
+      }
+    }
+
+    const projectTags = normalizeTagList(parseJsonArray(sourceRow.tags));
+    const targetTags = [...projectTags];
+    const provenanceTag = `promoted-from: project:${sourceRow.id}`;
+    if (!targetTags.includes(provenanceTag)) targetTags.push(provenanceTag);
+    if (reason) {
+      const reasonTag = `promote-reason: ${reason}`;
+      if (!targetTags.includes(reasonTag)) targetTags.push(reasonTag);
+    }
+
+    if (
+      existingGlobal &&
+      existingGlobal.title === sourceRow.title &&
+      existingGlobal.content === sourceRow.content &&
+      sameTagSet(parseJsonArray(existingGlobal.tags), targetTags)
+    ) {
+      return {
+        key: trimmedKey,
+        category,
+        source,
+        changed: false,
+        observation: {
+          ...existingGlobal,
+          scope: "global",
+          entities: [],
+        },
+        superseded: null,
+        reason: reason || null,
+        message: `Global entry ${existingGlobal.id} for key "${trimmedKey}" (${category}) already matches the project entry's title, content and tags; nothing to do.`,
+      };
+    }
+
+    const global = new MemoryService({
+      dbPath: globalMemoryDbPath(this._env),
+      projectRoot: globalMemoryDir(this._env),
+      env: this._env,
+    });
+    try {
+      const saved = global.saveObservation({
+        category,
+        title: sourceRow.title,
+        content: sourceRow.content,
+        topicKey: trimmedKey,
+        supersedes: existingGlobal ? trimmedKey : null,
+        scope: "global",
+        agent: "muninn-promote",
+        tags: targetTags.length > 0 ? targetTags : null,
+      });
+      return {
+        key: trimmedKey,
+        category,
+        source,
+        changed: true,
+        observation: saved,
+        superseded: existingGlobal,
+        reason: reason || null,
+        message: existingGlobal
+          ? `Promoted key "${trimmedKey}" (${category}) to global: created ${saved.id} superseding ${existingGlobal.id} from project entry ${sourceRow.id}`
+          : `Promoted key "${trimmedKey}" (${category}) to global: created ${saved.id} from project entry ${sourceRow.id}`,
+      };
+    } finally {
+      global.close(true);
+    }
+  }
+
+  private readActiveGlobalRowsForKey(key: string): Observation[] {
+    const globalDb = this.openGlobalReadOnly();
+    if (!globalDb) return [];
+    try {
+      const globalSupersedes = observationColumnOrNull(globalDb, "supersedes");
+      return globalDb
+        .prepare<[string], Observation>(
+          `SELECT id, project_id, category, title, content, topic_key, status,
+                  superseded_by, ${globalSupersedes}, scope, agent, session_id, tags, files,
+                  created_at, updated_at
+           FROM observations
+           WHERE scope = 'global' AND status = 'active' AND topic_key = ?
+           ORDER BY updated_at DESC, created_at DESC, rowid DESC`
+        )
+        .all(key);
+    } catch {
+      return [];
+    } finally {
+      globalDb.close();
+    }
   }
 
   /** Follows the key's seed rows plus every link that belongs to the chain. */
@@ -4123,7 +4483,8 @@ export class MemoryService implements IMemoryService {
         budgetChars,
         [],
         expandGraph,
-        resolveSessionBriefDetail(options?.detail, budgetChars)
+        resolveSessionBriefDetail(options?.detail, budgetChars),
+        options?.includeShadowed === true || options?.include_shadowed === true
       );
     } catch (err) {
       return buildUnavailableSessionBrief(

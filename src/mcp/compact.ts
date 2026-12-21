@@ -32,6 +32,8 @@ export interface CompactObservation {
   topic_key?: string;
   supersedes?: string;
   superseded_by?: string;
+  shadowed?: boolean;
+  shadowedBy?: string;
   entities?: CompactEntityRef[];
 }
 
@@ -61,6 +63,10 @@ export function compactObservation(
   if (observation.topic_key) compact.topic_key = observation.topic_key;
   if (observation.supersedes) compact.supersedes = observation.supersedes;
   if (observation.superseded_by) compact.superseded_by = observation.superseded_by;
+  if (observation.shadowed) {
+    compact.shadowed = true;
+    if (observation.shadowedBy) compact.shadowedBy = observation.shadowedBy;
+  }
   const entities = entityRefs(observation);
   if (entities.length > 0) compact.entities = entities;
   return compact;

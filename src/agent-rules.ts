@@ -37,6 +37,11 @@ export const MUNINN_RULES_BULLETS: readonly string[] = [
     "  is rejected. The previous entry stays intact in history with `superseded_by` and is never deleted.",
   ].join("\n"),
   [
+    "- **Scopes: project shadows global.** For the same `topicKey` and category, an active `project` entry",
+    "  hides the active `global` entry in search, context and brief. Pass `includeShadowed: true` (`--all-scopes`)",
+    "  to see it marked `shadowed by project`, or promote it with `muninn memory promote <key>`.",
+  ].join("\n"),
+  [
     "- **Read history when a decision changed.** Pass `includeSuperseded: true` to `muninn_search` or",
     "  `muninn_context`, and call `muninn_diff` for a read-only unified diff between two versions of a key.",
     "  For humans use `muninn memory history <key>`, `muninn memory diff <key>` / `revert`, `muninn timeline`, or the TUI.",

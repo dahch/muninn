@@ -174,10 +174,12 @@ Usage:
         [--category <cat>] [--scope project|global] [--json]
   muninn memory revert <key> --to <id|vN> [--reason <text>]
         [--category <cat>] [--scope project|global] [--json]
-  muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>] [--global]
+  muninn memory promote <key> [--category <cat>] [--reason <text>] [--json]
+  muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>]
+        [--global] [--all-scopes] [--json]
   muninn memory sync [--import] [--file <path>] [--project <path>]
   muninn memory index [files...] [--project <path>] [--db <path>]
-  muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all] [--full] [--db <path>]
+  muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all] [--all-scopes] [--full] [--db <path>]
   muninn memory dedup [--dry-run] [--project <path>] [--db <path>] [--json]
   muninn memory handoff [status|list|history|search <q>|show <id>]
         [--goal <t> --state <s>|--close] [--limit <n>] [--active] [--json]
@@ -189,6 +191,8 @@ Subcommands:
   list     List current (active) entries, or one key's full history with --history
   diff     Unified diff between two versions of a key (default: previous vs latest)
   revert   Append a new active version from an earlier one; --to selects the version
+  promote  Copy the active project entry for a key to global scope, superseding
+           the active global entry when one exists (project entry stays active)
   search   Search observations with BM25 relevance ranking
   sync     Export observations to disk (.jsonl) or import with --import
   index    Index AST symbols and dependencies into Muninn memory
@@ -477,6 +481,51 @@ export async function handleMemoryCommand(
     return;
   }
 
+  if (subcommand === "promote") {
+    const positionalKey =
+      positionals?.[0] ??
+      (typeof args._positional === "string" && args._positional !== "promote"
+        ? args._positional
+        : undefined);
+    const key = positionalKey?.trim();
+    if (!key) {
+      console.error(chalk.red("Error: A topic key is required."));
+      process.exitCode = 1;
+      return;
+    }
+    const service = new MemoryService({ dbPath, projectRoot });
+    try {
+      rejectBareFlags(args, ["--category", "--reason"]);
+      const result = service.promoteObservation(key, {
+        category: stringOption(args, "--category"),
+        reason: stringOption(args, "--reason"),
+      });
+      if (args["--json"]) {
+        console.log(JSON.stringify(result, null, 2));
+        return;
+      }
+      if (!result.changed) {
+        console.log(result.message);
+        return;
+      }
+      console.log(chalk.green(`✔ ${result.message}`));
+      console.log(
+        chalk.dim(`  Source: project:${result.source.id}  Global: ${result.observation?.id ?? "-"}`)
+      );
+      if (result.reason) {
+        console.log(chalk.dim(`  Reason: ${result.reason}`));
+      }
+    } catch (err: unknown) {
+      console.error(
+        chalk.red(`Error: ${err instanceof Error ? err.message : String(err)}`)
+      );
+      process.exitCode = 1;
+    } finally {
+      service.close?.();
+    }
+    return;
+  }
+
   if (subcommand === "list") {
     const service = new MemoryService({ dbPath, projectRoot });
     try {
@@ -600,12 +649,19 @@ export async function handleMemoryCommand(
 
     const service = new MemoryService({ dbPath, projectRoot });
     try {
+      const allScopes = Boolean(args["--all-scopes"]);
       const results = service.search({
         query: query.trim(),
         category,
         limit,
-        includeGlobal: Boolean(args["--global"]),
+        includeGlobal: Boolean(args["--global"]) || allScopes,
+        includeShadowed: allScopes,
       });
+
+      if (args["--json"]) {
+        console.log(JSON.stringify(results, null, 2));
+        return;
+      }
 
       if (results.length === 0) {
         console.log(`No observations found matching "${query.trim()}".`);
@@ -624,12 +680,18 @@ export async function handleMemoryCommand(
         const statusTag = obs.status === "active"
           ? chalk.green("(current)")
           : chalk.yellow(`(${obs.status})`);
+        const shadowTag = obs.shadowed
+          ? ` ${chalk.magenta("(shadowed by project)")}`
+          : "";
         console.log(
-          `\n${categoryTag} ${chalk.bold(obs.title)} ${statusTag} ${rankScore}`
+          `\n${categoryTag} ${chalk.bold(obs.title)} ${statusTag}${shadowTag} ${rankScore}`
         );
 
         if (obs.topic_key) {
           console.log(`  ${chalk.dim("Topic:")} ${obs.topic_key}`);
+        }
+        if (obs.shadowed && obs.shadowedBy) {
+          console.log(`  ${chalk.dim("Shadowed by:")} project:${obs.shadowedBy}`);
         }
 
         const preview =
@@ -732,6 +794,7 @@ export async function handleMemoryCommand(
         paths,
         budgetChars,
         detail: args["--full"] === true ? "full" : undefined,
+        includeShadowed: args["--all-scopes"] === true,
       });
       console.log(brief.markdown);
     } catch (err: unknown) {
