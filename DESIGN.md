@@ -629,7 +629,7 @@ The exported `MUNINN_TOOLS: Tool[]` array is dynamically generated from `TOOL_RE
 | `muninn_stats` | `MuninnStatsSchema` | - `allProjects`: Optional boolean (default: false) | `service.getStats(allProjects ? undefined : currentProject.id)` |
 | `muninn_inspect_symbol` | `MuninnInspectSymbolSchema` | - `symbol`: Trimmed string, 1–2,000 chars<br>- `projectId` / `project_id`: Optional trimmed string | `service.inspectSymbol(symbol, projectId)` returning symbol definition, file location, incoming/outgoing dependencies, a bounded depth-1 neighbor traversal, and linked observations |
 | `muninn_bootstrap` | `MuninnBootstrapSchema` | - `paths`: Optional array of 1–20 trimmed path strings (max 4,096 chars each)<br>- `budgetChars` / `budget_chars`: Optional positive integer, max 20,000, default 8,000, or `"all"` for the complete brief<br>- `all`: Optional boolean shorthand for `budgetChars: "all"`<br>- `expandGraph` / `expand_graph`: Optional boolean, default `true` | Read-only `readSessionBrief` (default server) or `service.getSessionBrief` (injected service); returns the shared Markdown directly rather than JSON |
-| `muninn_handoff` | `MuninnHandoffSchema` | `action`: `checkpoint` | `end` | `status` | `close`; goal and state validated when writing | `service.saveHandoff` / `getActiveHandoff`; renders the continuity record (§8.3) |
+| `muninn_handoff` | `MuninnHandoffSchema` | `action`: `checkpoint` | `end` | `status` | `close` | `list` | `history` | `search` | `show`; goal and state validated when writing | `service.saveHandoff` / `getActiveHandoff` / `listHandoffs` / `searchHandoffs`; renders or searches the continuity record (§8.3) |
 | `muninn_project` | `MuninnProjectSchema` | `action`: `status` | `list` | `use` | `index`; optional `path`, `full` | Server-level handler: `use` pins the project and reopens the service, `index` refreshes the graph (§8.5) |
 | `muninn_explore` | `MuninnExploreSchema` | `question`, optional `paths`, `budget`, `limit` | `buildExplore`: budgeted Markdown with source, callers, callees and related decisions (ADR-23) |
 | `muninn_graph` | `MuninnGraphSchema` | `query`: node | callers | callees | impact | implementations | imports | cycles | tests | files; `target`, `depth`, `limit` | Bounded graph queries over the `code_*` tables |
@@ -1450,7 +1450,19 @@ its own FTS5 index and triggers.
 `saveHandoff` validates goal and state, marks the project's active handoff `superseded` and inserts
 the new one in one transaction. `getActiveHandoff` is used by the brief; `saveHandoff({ closed: true })`
 and `closeHandoff` retire the record. The brief renders the handoff immediately after project
-identity, before decisions, so budget truncation protects continuity first.
+identity, before decisions, so budget truncation protects continuity first. When no handoff is
+active but a closed or superseded one exists, the brief renders `## Last handoff (closed)` with its
+goal, state, next steps (when present) and update time; the active record always wins, and with no
+handoff at all the section is omitted.
+
+`listHandoffs` keeps the active-only default and exposes superseded/closed history through
+`includeSuperseded`, `includeClosed`, `all` or a `status` filter. `searchHandoffs` queries
+`handoffs_fts` (goal, state, open questions, next steps) with BM25 ranking, including superseded and
+closed records by default so closing a handoff never erases the thread; a prefix disjunction and a
+bounded substring scan recover partial terms. Every record carries `superseded_by` so the chain stays
+traversable. The CLI exposes the same contract as `muninn memory handoff list|history|search|show`
+and `muninn_handoff` exposes `action: "list" | "history" | "search" | "show"`; both keep `--json`
+(or JSON tool output) structured and bounded (200 records).
 
 ### 8.4 Code graph pipeline
 

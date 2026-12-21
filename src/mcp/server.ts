@@ -424,11 +424,21 @@ export type MuninnBootstrapInput = z.infer<typeof MuninnBootstrapSchema>;
  */
 export const MuninnHandoffSchema = z.object({
   action: z
-    .enum(["checkpoint", "end", "status", "close"])
+    .enum([
+      "checkpoint",
+      "end",
+      "status",
+      "close",
+      "list",
+      "history",
+      "search",
+      "show",
+      "get",
+    ])
     .nullish()
     .default("checkpoint")
     .describe(
-      "checkpoint/end save the handoff, status reads it, close retires the active one"
+      "checkpoint/end save, status reads active, list/history/search/show/get recover the thread, close retires the active one"
     ),
   goal: z
     .string()
@@ -491,6 +501,76 @@ export const MuninnHandoffSchema = z.object({
     .max(50)
     .nullish()
     .describe("Concrete blockers"),
+  query: z
+    .string()
+    .trim()
+    .max(2_000)
+    .nullish()
+    .describe("Full-text query for action=search"),
+  id: z
+    .string()
+    .trim()
+    .max(200)
+    .nullish()
+    .describe("Handoff id for action=show"),
+  handoffId: z
+    .string()
+    .trim()
+    .max(200)
+    .nullish()
+    .describe("Handoff id for action=show"),
+  handoff_id: z
+    .string()
+    .trim()
+    .max(200)
+    .nullish()
+    .describe("Handoff id for action=show (snake_case)"),
+  limit: z
+    .number()
+    .int("Limit must be an integer")
+    .positive("Limit must be positive")
+    .max(200, "Limit cannot exceed 200")
+    .nullish()
+    .describe("Maximum number of handoffs to return"),
+  all: z
+    .boolean()
+    .nullish()
+    .describe("Include active, superseded and closed handoffs"),
+  status: z
+    .enum(["active", "superseded", "closed", "all"])
+    .nullish()
+    .describe("Filter handoffs by status"),
+  includeSuperseded: z
+    .boolean()
+    .nullish()
+    .describe("Include superseded handoffs in list/search"),
+  include_superseded: z
+    .boolean()
+    .nullish()
+    .describe("Include superseded handoffs in list/search (snake_case)"),
+  includeClosed: z
+    .boolean()
+    .nullish()
+    .describe("Include closed handoffs in list/search"),
+  include_closed: z
+    .boolean()
+    .nullish()
+    .describe("Include closed handoffs in list/search (snake_case)"),
+  projectId: z.string().trim().max(200).nullish().describe("Project id filter"),
+  project_id: z
+    .string()
+    .trim()
+    .max(200)
+    .nullish()
+    .describe("Project id filter (snake_case)"),
+  allProjects: z
+    .boolean()
+    .nullish()
+    .describe("Search or list handoffs across every project"),
+  all_projects: z
+    .boolean()
+    .nullish()
+    .describe("Search or list handoffs across every project (snake_case)"),
 });
 
 export type MuninnHandoffInput = z.infer<typeof MuninnHandoffSchema>;
@@ -790,15 +870,81 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
   muninn_handoff: {
     name: "muninn_handoff",
     description:
-      "Save, read or close the session handoff.",
+      "Save, read, search, list history or close the session handoff.",
     schema: MuninnHandoffSchema,
     handler: (service, input) => {
       const action = input.action ?? "checkpoint";
+      const projectId =
+        input.projectId?.trim() || input.project_id?.trim() || undefined;
+      const allProjects = input.allProjects ?? input.all_projects ?? undefined;
+      const includeSuperseded =
+        input.includeSuperseded ?? input.include_superseded;
+      const includeClosed = input.includeClosed ?? input.include_closed;
+      const explicitStatus = input.status !== undefined && input.status !== null;
+      const explicitInclude =
+        (includeSuperseded !== undefined && includeSuperseded !== null) ||
+        (includeClosed !== undefined && includeClosed !== null);
+
       if (action === "status") {
-        return { handoff: service.getActiveHandoff() };
+        const handoff = service.getActiveHandoff(projectId);
+        if (handoff) return { handoff };
+        const lastHandoff =
+          service.listHandoffs({
+            projectId,
+            allProjects,
+            status: "all",
+            limit: 1,
+          })[0] ?? null;
+        return lastHandoff
+          ? { handoff: null, lastHandoff }
+          : { handoff: null };
       }
       if (action === "close") {
-        return { closed: service.closeHandoff() };
+        return { closed: service.closeHandoff(projectId) };
+      }
+      if (action === "list" || action === "history") {
+        const handoffs = service.listHandoffs({
+          projectId,
+          allProjects,
+          limit: input.limit ?? undefined,
+          includeSuperseded:
+            action === "history" || (!explicitStatus && !explicitInclude)
+              ? true
+              : includeSuperseded ?? undefined,
+          includeClosed: includeClosed ?? undefined,
+          all: input.all ?? undefined,
+          status: input.status ?? undefined,
+        });
+        return { handoffs, results: handoffs, count: handoffs.length };
+      }
+      if (action === "search") {
+        const query = input.query?.trim();
+        if (!query) {
+          throw new Error("Handoff search query is required for action=search");
+        }
+        const results = service.searchHandoffs({
+          query,
+          projectId,
+          allProjects,
+          limit: input.limit ?? undefined,
+          includeSuperseded: includeSuperseded ?? undefined,
+          includeClosed: includeClosed ?? undefined,
+          all: input.all ?? undefined,
+          status: input.status ?? undefined,
+        });
+        return { query, results, handoffs: results };
+      }
+      if (action === "show" || action === "get") {
+        const id = (
+          input.id ??
+          input.handoffId ??
+          input.handoff_id ??
+          ""
+        ).trim();
+        if (!id) {
+          throw new Error("Handoff id is required for action=show");
+        }
+        return { handoff: service.getHandoff(id) };
       }
       if (!input.goal || !input.goal.trim()) {
         throw new Error("Handoff goal is required for checkpoint/end");
@@ -1063,6 +1209,8 @@ const BOOLEAN_ARG_KEYS = new Set([
   "all_projects",
   "includeSuperseded",
   "include_superseded",
+  "includeClosed",
+  "include_closed",
   "includeGlobal",
   "include_global",
   "expandGraph",
@@ -1176,6 +1324,18 @@ export function normalizeArgs(
     normalized.includeSuperseded === undefined
   ) {
     normalized.includeSuperseded = normalized.include_superseded;
+  }
+  if (
+    normalized.include_closed !== undefined &&
+    normalized.includeClosed === undefined
+  ) {
+    normalized.includeClosed = normalized.include_closed;
+  }
+  if (
+    normalized.handoff_id !== undefined &&
+    normalized.handoffId === undefined
+  ) {
+    normalized.handoffId = normalized.handoff_id;
   }
   if (normalized.file !== undefined && normalized.files === undefined) {
     normalized.files = normalized.file;

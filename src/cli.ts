@@ -68,6 +68,9 @@ const BOOLEAN_FLAGS = new Set([
   "--no-rules",
   "--list",
   "--no-color",
+  "--include-superseded",
+  "--include-closed",
+  "--active",
 ]);
 
 /**
@@ -122,7 +125,8 @@ Usage:
   muninn memory sync [--import] [--file <path>] [--project <path>]
   muninn memory index [files...] [--project <path>] [--db <path>]
   muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all] [--db <path>]
-  muninn memory handoff [status|--goal <t> --state <s>|--close]
+  muninn memory handoff [status|list|history|search <q>|show <id>]
+        [--goal <t> --state <s>|--close] [--limit <n>] [--active] [--json]
   muninn timeline [--type observation|handoff|supersession|all]
         [--scope project|global|all] [--order asc|desc] [--limit <n>] [--json]
   muninn tui [--project <path>] [--db <path>] [--no-color]
