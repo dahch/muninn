@@ -311,12 +311,14 @@ muninn memory list   [--key <k>] [--category <cat>] [--history <k>]
                      [--scope project|global|all] [--limit <n>] [--json]
 muninn memory diff   <key> [--from <id|vN>] [--to <id|vN>]
                      [--category <cat>] [--scope project|global] [--json]
-muninn memory revert <key> --to <id|vN> [--reason <text>]
+muninn memory revert   <key> --to <id|vN> [--reason <text>]
                      [--category <cat>] [--scope project|global] [--json]
+muninn memory promote  <key> [--category <cat>] [--reason <text>] [--json]
 muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>]
+                     [--global] [--all-scopes] [--json]
 muninn memory sync   [--import] [--file <path>] [--project <path>]
 muninn memory index  [files...] [--project <path>] [--db <path>]
-muninn memory brief  [--project <path>] [--paths a,b] [--budget <n>] [--db <path>]
+muninn memory brief  [--project <path>] [--paths a,b] [--budget <n>] [--all-scopes] [--db <path>]
 muninn memory handoff [status|list|history|search <q>|show <id>]
                      [--goal <t> --state <s>|--close] [--limit <n>] [--active] [--json]
 muninn timeline      [--type observation|handoff|supersession|all]
@@ -378,6 +380,21 @@ derives a chronological feed from observations, handoffs and supersession links;
 and has no table of its own. `muninn doctor` checks chain integrity and exits 1 when it finds
 multiple active observations for the same `(key, category, scope)`, dangling `supersedes`, cycles,
 or `superseded_by` links that disagree with `supersedes`.
+
+**Scope precedence and promotion.** Valid scopes are `project` and `global`; chain identity stays
+`(key, category, scope)`, so storage and history do not change. For the same `(topicKey, category)`,
+an active `project` entry shadows the active `global` entry: effective views (`muninn memory
+search`, `muninn_search`, `muninn_context` and the session brief) hide the shadowed global by
+default. Pass `--all-scopes` on the CLI (search and brief) or `includeShadowed` over MCP to include
+it; shadowed entries are marked `shadowed by project`, and JSON results carry `shadowed: true` with
+the shadowing project entry id in `shadowedBy`. Raw `muninn memory list` and `list --history` keep
+showing every entry. `muninn memory promote <key> [--category <cat>] [--reason <text>] [--json]`
+copies the single active project entry to the global scope with the same title, content and tags
+(without rewriting them), superseding the active global entry when one exists; the project entry
+stays active. The new global entry records `promoted-from: project:<id>`, `agent:
+muninn-promote` and, when given, a `promote-reason: <text>` tag. Promoting an already-identical
+active global entry is an informative no-op. Missing, duplicate or category-ambiguous project/global
+entries fail with actionable errors that name `--category` when the chain is ambiguous.
 
 `muninn memory brief` is read-only. `--paths` accepts up to 20 comma-separated files or directories
 (relative to the project root, or absolute inside it) and selects only indexed symbols. `--budget`
@@ -610,9 +627,14 @@ thread: `muninn memory handoff list|history|show` and `muninn memory handoff sea
 goal, state, open questions and next steps. When no handoff is active, the session brief falls back
 to `## Last handoff (closed)` with the latest goal, state, next steps and update time.
 
-**Global memory.** An observation saved with `scope: "global"` goes to a separate cross-project
-store and appears in every project's brief under "Global preferences". `muninn_search` and
-`muninn_context` accept `includeGlobal` to consult it explicitly; the default stays project-local.
+**Global memory and scope precedence.** An observation saved with `scope: "global"` goes to a
+separate cross-project store and appears in every project's brief under "Global preferences".
+`muninn_search` and `muninn_context` accept `includeGlobal` to consult it explicitly; the default
+stays project-local. For the same `(topicKey, category)`, an active `project` entry shadows the
+active `global` entry in search, context and brief; use `--all-scopes` (CLI) or `includeShadowed`
+(MCP) to include shadowed globals marked `shadowed by project` (`shadowedBy` in JSON). `muninn
+memory promote <key>` copies a project entry to global without modifying the project entry, and
+`muninn memory list` / `--history` remain raw listings that show every entry.
 
 **Portability.** `muninn snapshot` writes a deterministic `.muninn/memory.jsonl` inside the
 repository (commit it if you want memory to travel with the repo); `muninn restore` merges it back

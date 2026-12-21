@@ -71,6 +71,7 @@ const BOOLEAN_FLAGS = new Set([
   "--include-superseded",
   "--include-closed",
   "--active",
+  "--all-scopes",
 ]);
 
 /**
@@ -125,10 +126,12 @@ Usage:
         [--category <cat>] [--scope project|global] [--json]
   muninn memory revert <key> --to <id|vN> [--reason <text>]
         [--category <cat>] [--scope project|global] [--json]
+  muninn memory promote <key> [--category <cat>] [--reason <text>] [--json]
   muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>]
+        [--global] [--all-scopes] [--json]
   muninn memory sync [--import] [--file <path>] [--project <path>]
   muninn memory index [files...] [--project <path>] [--db <path>]
-  muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all] [--db <path>]
+  muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all] [--all-scopes] [--db <path>]
   muninn memory handoff [status|list|history|search <q>|show <id>]
         [--goal <t> --state <s>|--close] [--limit <n>] [--active] [--json]
   muninn timeline [--type observation|handoff|supersession|all]

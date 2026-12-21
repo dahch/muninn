@@ -120,6 +120,9 @@ for the staged setup scope.
   `auth.boundary`; `scope` defaults to `project` and is `global` only for cross-project preferences. Add `symbols`/`files`, `agent`/`sessionId`, use `muninn_link_symbol` for one symbol, and search first to avoid duplicate keys.
 - **Supersede explicitly.** If the active key already exists, pass `supersedes: "<key>"`; without it the save
   is rejected. The previous entry stays intact in history with `superseded_by` and is never deleted.
+- **Scopes: project shadows global.** For the same `topicKey` and category, an active `project` entry
+  hides the active `global` entry in search, context and brief. Pass `includeShadowed: true` (`--all-scopes`)
+  to see it marked `shadowed by project`, or promote it with `muninn memory promote <key>`.
 - **Read history when a decision changed.** Pass `includeSuperseded: true` to `muninn_search` or
   `muninn_context`, and call `muninn_diff` for a read-only unified diff between two versions of a key.
   For humans use `muninn memory history <key>`, `muninn memory diff <key>` / `revert`, `muninn timeline`, or the TUI.
