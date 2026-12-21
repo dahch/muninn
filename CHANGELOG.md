@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-21
+
+Muninn 0.7.0 (2026-12-21) makes project memory a queryable, auditable record. Version chains can be inspected and rolled back append-only (`diff`, `revert`), project scope explicitly overrides global scope with a `promote` path, closed handoffs survive and are full-text searchable, search ranking is deterministic and explainable (BM25 + exact topic key + recency), and `--as-of` reconstructs what was believed at any date. `doctor` now audits chain integrity and the code graph resolves more JS/TS call shapes plus Swift/Kotlin functions. No new dependencies.
+
 ### Added
 
 - **Explainable search ranking and as-of memory.** `muninn memory search` and `muninn_search` now
