@@ -72,6 +72,7 @@ const BOOLEAN_FLAGS = new Set([
   "--include-closed",
   "--active",
   "--all-scopes",
+  "--explain",
 ]);
 
 /**
@@ -121,17 +122,18 @@ Usage:
   muninn memory save --category <cat> --title <t> --content <c>
         [--key <k>] [--supersedes <k>] [--scope project|global] [--json]
   muninn memory list [--key <k>] [--category <cat>] [--history <k>]
-        [--scope project|global|all] [--limit <n>] [--json]
+        [--scope project|global|all] [--limit <n>] [--as-of <date>] [--json]
   muninn memory diff <key> [--from <id|vN>] [--to <id|vN>]
         [--category <cat>] [--scope project|global] [--json]
   muninn memory revert <key> --to <id|vN> [--reason <text>]
         [--category <cat>] [--scope project|global] [--json]
   muninn memory promote <key> [--category <cat>] [--reason <text>] [--json]
   muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>]
-        [--global] [--all-scopes] [--json]
+        [--global] [--all-scopes] [--json] [--explain]
+        [--as-of <YYYY-MM-DD|ISO>] [--recency-half-life <days>]
   muninn memory sync [--import] [--file <path>] [--project <path>]
   muninn memory index [files...] [--project <path>] [--db <path>]
-  muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all] [--all-scopes] [--db <path>]
+  muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all] [--all-scopes] [--as-of <YYYY-MM-DD|ISO>] [--db <path>]
   muninn memory handoff [status|list|history|search <q>|show <id>]
         [--goal <t> --state <s>|--close] [--limit <n>] [--active] [--json]
   muninn timeline [--type observation|handoff|supersession|all]

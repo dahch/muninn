@@ -39,6 +39,12 @@ export interface CompactObservation {
 
 export interface CompactSearchResult extends CompactObservation {
   rank: number;
+  score: number;
+  bm25?: number;
+  keyBoost?: number;
+  recencyFactor?: number;
+  entityBoost?: number;
+  asOf?: string;
 }
 
 function entityRefs(observation: ObservationWithEntities): CompactEntityRef[] {
@@ -77,8 +83,19 @@ export function compactSearchResults(
   terms: string[],
   maxChars: number = COMPACT_SNIPPET_CHARS
 ): CompactSearchResult[] {
-  return results.map((result) => ({
-    ...compactObservation(result, terms, maxChars),
-    rank: Math.round(result.rank * 100) / 100,
-  }));
+  return results.map((result) => {
+    const compact: CompactSearchResult = {
+      ...compactObservation(result, terms, maxChars),
+      rank: Math.round(result.rank * 100) / 100,
+      score: result.score,
+    };
+    if (result.bm25 !== undefined) compact.bm25 = result.bm25;
+    if (result.keyBoost !== undefined) compact.keyBoost = result.keyBoost;
+    if (result.recencyFactor !== undefined) {
+      compact.recencyFactor = result.recencyFactor;
+    }
+    if (result.entityBoost !== undefined) compact.entityBoost = result.entityBoost;
+    if (result.asOf !== undefined) compact.asOf = result.asOf;
+    return compact;
+  });
 }

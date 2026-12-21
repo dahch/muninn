@@ -316,10 +316,30 @@ Executes BM25 full-text keyword searches across observations:
   prefix-expanded (`"term"*`), and their rows are appended with monotonically worse ranks so a
   weaker match never outranks a complete one. If both tiers are empty, a trigram substring tier
   runs. `match: "all"` keeps the strict conjunction only.
-- **Relevance Ranking**: Results are ordered by `bm25(observations_fts, 8.0, 1.0, 3.0) ASC` — title
-  and topic key weigh more than the body (in SQLite FTS5 BM25, lower scores indicate higher
-  relevance). Observations linked to an entity named in the query receive a small rank bonus, and
-  rows with identical title and content collapse to the best-ranked copy.
+- **Relevance Ranking**: Results are ordered by an explainable deterministic score (higher is
+  better) computed in `src/service/search-ranking.ts`:
+  `score = BM25_WEIGHT × normalizedBm25 + topicKeyBoost + recencyFactor + entityBoost`.
+  `normalizedBm25` maps raw SQLite FTS5 `bm25(observations_fts, …)` ranks (lower is better) onto
+  `[0, 1]` per candidate set (best = 1, worst = 0; a single candidate or a tie-set is 1).
+  `topicKeyBoost` is `TOPIC_KEY_EXACT_BOOST` (0.5) when the normalized query equals the normalized
+  `topic_key`, `TOPIC_KEY_SEGMENT_BOOST` (0.35) when it equals one exact segment of the key (both
+  sides canonicalize whitespace and dot/colon/slash/underscore/hyphen separators), and 0 otherwise.
+  `recencyFactor` is an exponential decay on the active entry's
+  `updated_at` relative to the clock (`now`, injectable as epoch ms, `Date` or ISO string):
+  `RECENCY_MAX_BOOST × 2^(-max(0, now - updated_at) / (halfLifeDays × MS_PER_DAY))`, with
+  `RECENCY_MAX_BOOST = 0.25`, `DEFAULT_RECENCY_HALF_LIFE_DAYS = 90`, overridable with
+  `--recency-half-life <days>` / `recencyHalfLifeDays`. `entityBoost` preserves the existing
+  entity-link bonus (`ENTITY_BOOST = 0.25`). All weights, defaults and `MS_PER_DAY` live in that
+  one module as exported, documented constants. Ties break by ascending observation id
+  (`score DESC, id ASC`) so ordering never depends on SQLite scan order. Observations linked to an
+  entity named in the query receive the entity bonus, and rows with identical title and content
+  collapse to the best-ranked copy.
+- **Explainability**: `explain: true` (CLI `--explain`) adds per result `bm25` (the normalized
+  component), `keyBoost`, `recencyFactor` (the scaled recency contribution) and `score`; the
+  pre-existing `score` is now always present while `rank` keeps its legacy raw BM25 value and
+  ordering direction. MCP `muninn_search` accepts `explain`, `recencyHalfLifeDays` /
+  `recency_half_life_days`, and `asOf` / `as_of`. Without `explain`, only `score` is added to the
+  existing result shape.
 - **Index Tokenizer (ADR-30)**: `observations_fts` uses `porter unicode61 remove_diacritics 2`, so
   `verifying` matches `verify` and `sesion` matches `sesión`; `observations_trigram` provides
   substring recovery for the last tier.
@@ -331,6 +351,10 @@ Executes BM25 full-text keyword searches across observations:
 - **Entity Attachment**: Hydrates linked entities for all matching observations via `_fetchEntitiesForObservations`.
 - **Lifecycle Filter**: Excludes `superseded` observations at query time by default. `includeSuperseded: true` includes both statuses and results expose `status` and `superseded_by`.
 - **Limit Clamping**: Limits are clamped between `1` and `500` (default: `10`).
+- **As-of (`asOf` / `--as-of`)**: When supplied (`YYYY-MM-DD` or ISO 8601; date-only means
+  `00:00:00 UTC`), search filters to the temporal active state at T before ranking, and recency is
+  computed relative to T (future T clamps the recency clock to `now`, so it yields the current
+  state and ordering). See §3d.
 
 #### 3. `getContext(options?: ContextOptions): ObservationWithEntities[]`
 
@@ -353,8 +377,13 @@ Lists observations across the project store and, when requested, the global stor
 - **Scope**: `project` (default), `global`, or `all`. The project query filters `scope = 'project'`; global rows are read from the cross-project database read-only. A missing or corrupt global store yields no global rows.
 - **Filters**: optional `key` (`topic_key`), `category`, and a bounded limit (default 20, maximum 500).
 - **Lifecycle**: active rows only by default; `includeSuperseded: true` includes both statuses. Every result carries `is_current = (status === 'active')` so a CLI/JSON consumer can label the current entry without re-deriving it.
+- **As-of**: `asOf` / `as_of` reconstructs the rows active at T (or all rows existing at T with
+  `includeSuperseded`), marks the temporal status/is_current, and applies project-over-global
+  precedence as it stood at T when both scopes are listed. Results/entries carry `asOf` in the
+  service and JSON; `--history` filters the chain to rows created at or before T with temporal
+  status and `is_current`. Raw listings without `asOf` keep their existing no-precedence contract.
 - **Ordering**: `updated_at DESC, created_at DESC` with a stable id tie-break across the two stores. Project rows have their linked entities hydrated; global rows carry an empty entity list.
-- **Raw Listing**: `listObservations` is intentionally raw (including `scope: "all"`): it does not apply project-over-global shadowing, and neither does `getObservationHistory`; effective views do.
+- **Raw Listing**: `listObservations` is intentionally raw (including `scope: "all"`) without `asOf`: it does not apply project-over-global shadowing, and neither does `getObservationHistory`; effective views do. With `asOf`, temporal precedence applies as described in §3c.
 
 #### 3b. `getObservationHistory(key, options?): ObservationHistory`
 
@@ -364,8 +393,35 @@ Returns the complete chain for one topic key, oldest first.
 - **Links**: each entry returns `supersedes` and `superseded_by`; a missing backward link is derived from the forward link of the predecessor, so legacy chains print completely.
 - **Status**: `is_current` is true only for the active row; previous rows keep `status = 'superseded'` and their original title, body and timestamp.
 - **Order**: `created_at ASC`, then row id, then observation id. An unknown key returns an empty `entries` array.
+- **As-of**: with `asOf`/`as_of`, entries are limited to rows created at or before T, `status`/`is_current` reflect temporal state at T, and the returned object plus each entry carry `asOf`.
 
-#### 3c. `getTimeline(options?: TimelineOptions): TimelineEvent[]`
+#### 3c. As-of temporal reconstruction (`asOf` / `--as-of`)
+
+An as-of request reconstructs the effective knowledge state at instant T without writing anything.
+Linear temporal filters apply to `search`, `listObservations`/`getObservationHistory`,
+`getSessionBrief`/`readSessionBrief`, CLI `memory search|brief|list`, and MCP
+`muninn_search`/`muninn_bootstrap`:
+
+- **Visibility**: a row exists at T when `created_at <= T`. It is active at T when it existed and
+  either has no `superseded_by`, or its successor's `created_at > T`. Stored `status` is not used
+  as the temporal truth (a row now marked `superseded` was active before its successor was
+  created); returned results are projected to `status = "active"` and `superseded_by = null` when
+  active at T. Legacy rows with no successor link fall back to their stored status.
+- **Scope precedence at T**: the project-over-global shadow index is rebuilt from rows active at T,
+  and global rows are filtered/annotated against that temporal index. Briefs rebuild decisions,
+  recent activity, counts of existing observations/links, and global preferences from the same
+  temporal state.
+- **Recency**: search recency is computed relative to T. If T is in the future, the recency clock
+  is clamped to `now` and the state equals the current state.
+- **Validation**: invalid dates (including impossible calendar dates such as `2026-02-30`) throw a
+  clear error naming the invalid value; CLI commands exit 1 and MCP tools return an error payload.
+- **Granularity limitation**: SQLite stores `created_at`/`updated_at` as UTC second-resolution
+  timestamps (`YYYY-MM-DD HH:MM:SS`, or imported ISO 8601). Sub-second ordering cannot be
+  reconstructed; when two rows in a chain share the same second, append order (`rowid`) is the
+  tie-break, and a successor created in the same second as T is considered present (so the
+  predecessor is already superseded at T). Date-only T means `00:00:00 UTC`.
+
+#### 3d. `getTimeline(options?: TimelineOptions): TimelineEvent[]`
 
 Derives a chronological activity feed without a table of its own.
 
@@ -425,6 +481,11 @@ Builds the typed, bounded session-start view from the service database. The same
 renderer are used by the standalone `readSessionBrief` entry point (CLI and default MCP server), which
 opens an existing database read-only and closes it when the reader owns the connection. The brief contains:
 
+- `--as-of <YYYY-MM-DD|ISO>` (or MCP `asOf`/`as_of`) reconstructs the temporal state at T:
+  decisions/activity/counts/global preferences come from rows created at or before T that were
+  active at T, and scope precedence is evaluated at T. The brief exposes `asOf`, renders
+  `- As of: <value>`, and fails clearly on invalid dates. See §3c for the exact rule and the
+  second-granularity/`rowid` limitation.
 - project identity (stored project row when available, otherwise name/root/Git metadata derived from
   the selected root);
 - active decisions grouped by stored `topic_key`, with unkeyed decisions kept in a separate list and
@@ -628,12 +689,12 @@ The exported `MUNINN_TOOLS: Tool[]` array is dynamically generated from `TOOL_RE
 | Tool | Schema | Bounds & Validation Constraints | Handler Action |
 |---|---|---|---|
 | `muninn_save` | `MuninnSaveSchema` | - `category`: Enum (`decision`, `convention`, `discovery`, `bugfix`, `architecture`)<br>- `title`: Trimmed string, 1–1,000 chars<br>- `content`: Trimmed string, 1–1,000,000 chars<br>- `topicKey`: Optional trimmed string, max 256 chars<br>- `supersedes` / `supersedes_key`: Optional active key this entry replaces, max 256 chars<br>- `supersedesTopicKey` / `supersedes_topic_key`: Backwards-compatible aliases<br>- `symbols`: Optional array, max 500 items (string or `SymbolSchema`) | `service.saveObservation(input)` |
-| `muninn_search` | `MuninnSearchSchema` | - `query`: Trimmed string, 1–2,000 chars<br>- `category`: Optional category enum<br>- `limit`: Optional integer, 1–500, default: 10<br>- `allProjects`: Optional boolean<br>- `includeSuperseded` / `include_superseded`: Optional boolean, default `false`<br>- `includeShadowed` / `include_shadowed`: Optional boolean, default `false` (shows shadowed globals marked with `shadowed: true` + `shadowedBy`; implies `includeGlobal`) | `service.search(input)` |
+| `muninn_search` | `MuninnSearchSchema` | - `query`: Trimmed string, 1–2,000 chars<br>- `category`: Optional category enum<br>- `limit`: Optional integer, 1–500, default: 10<br>- `allProjects`: Optional boolean<br>- `includeSuperseded` / `include_superseded`: Optional boolean, default `false`<br>- `includeShadowed` / `include_shadowed`: Optional boolean, default `false` (shows shadowed globals marked with `shadowed: true` + `shadowedBy`; implies `includeGlobal`)<br>- `asOf` / `as_of`: Optional `YYYY-MM-DD` or ISO 8601 timestamp reconstructing the active state and recency clock at T<br>- `recencyHalfLifeDays` / `recency_half_life_days`: Optional positive number (default 90)<br>- `explain`: Optional boolean adding `bm25`, `keyBoost`, `recencyFactor` per result (score always returned) | `service.search(input)` |
 | `muninn_context` | `MuninnContextSchema` | - `limit`: Optional integer, 1–500, default: 20<br>- `category`: Optional category enum<br>- `topicKey`: Optional trimmed string, max 256 chars<br>- `allProjects`: Optional boolean<br>- `includeSuperseded` / `include_superseded`: Optional boolean, default `false`<br>- `includeShadowed` / `include_shadowed`: Optional boolean, default `false`; implies `includeGlobal` | `service.getContext(input)` |
 | `muninn_link_symbol` | `MuninnLinkSymbolSchema` | - `observationId`: Trimmed string, min 1 char<br>- `symbol`: String (min 1 char) or `SymbolSchema` object | `service.linkSymbol(input.observationId, input.symbol)` |
 | `muninn_stats` | `MuninnStatsSchema` | - `allProjects`: Optional boolean (default: false) | `service.getStats(allProjects ? undefined : currentProject.id)` |
 | `muninn_inspect_symbol` | `MuninnInspectSymbolSchema` | - `symbol`: Trimmed string, 1–2,000 chars<br>- `projectId` / `project_id`: Optional trimmed string | `service.inspectSymbol(symbol, projectId)` returning symbol definition, file location, incoming/outgoing dependencies, a bounded depth-1 neighbor traversal, and linked observations |
-| `muninn_bootstrap` | `MuninnBootstrapSchema` | - `paths`: Optional array of 1–20 trimmed path strings (max 4,096 chars each)<br>- `budgetChars` / `budget_chars`: Optional positive integer, max 20,000, default 8,000, or `"all"` for the complete brief<br>- `all`: Optional boolean shorthand for `budgetChars: "all"`<br>- `expandGraph` / `expand_graph`: Optional boolean, default `true`<br>- `includeShadowed` / `include_shadowed`: Optional boolean, default `false` (shows shadowed global preferences marked `shadowed by project`) | Read-only `readSessionBrief` (default server) or `service.getSessionBrief` (injected service); returns the shared Markdown directly rather than JSON |
+| `muninn_bootstrap` | `MuninnBootstrapSchema` | - `paths`: Optional array of 1–20 trimmed path strings (max 4,096 chars each)<br>- `budgetChars` / `budget_chars`: Optional positive integer, max 20,000, default 8,000, or `"all"` for the complete brief<br>- `all`: Optional boolean shorthand for `budgetChars: "all"`<br>- `expandGraph` / `expand_graph`: Optional boolean, default `true`<br>- `includeShadowed` / `include_shadowed`: Optional boolean, default `false` (shows shadowed global preferences marked `shadowed by project`)<br>- `asOf` / `as_of`: Optional `YYYY-MM-DD` or ISO 8601 timestamp reconstructing the brief at T | Read-only `readSessionBrief` (default server) or `service.getSessionBrief` (injected service); returns the shared Markdown directly rather than JSON |
 | `muninn_handoff` | `MuninnHandoffSchema` | `action`: `checkpoint` | `end` | `status` | `close` | `list` | `history` | `search` | `show`; goal and state validated when writing | `service.saveHandoff` / `getActiveHandoff` / `listHandoffs` / `searchHandoffs`; renders or searches the continuity record (§8.3) |
 | `muninn_project` | `MuninnProjectSchema` | `action`: `status` | `list` | `use` | `index`; optional `path`, `full` | Server-level handler: `use` pins the project and reopens the service, `index` refreshes the graph (§8.5) |
 | `muninn_explore` | `MuninnExploreSchema` | `question`, optional `paths`, `budget`, `limit` | `buildExplore`: budgeted Markdown with source, callers, callees and related decisions (ADR-23) |
@@ -767,19 +828,26 @@ flowchart TD
   - Calls `service.close?.()` in a mandatory `finally` block to release file locks.
 
 #### 2. `muninn memory search <query>`
-- **Purpose**: Searches stored observations using BM25 relevance ranking over FTS5.
+- **Purpose**: Searches stored observations with the explainable BM25 + topic-key + recency ranking
+  over FTS5 (§2).
 - **Workflow**:
   - Resolves query from `positionals[0]` or `--query <text>`.
   - If query is absent or empty whitespace: prints `chalk.red("Error: Search query is required.")` and sets `process.exitCode = 1`.
   - Filters by `--category` and `--limit` (floors fractional numbers via `Math.floor`, falling back to `10` on negative or invalid limits).
   - `--global` includes the global store; `--all-scopes` implies `--global` and also shows global entries shadowed by a project entry, marked `(shadowed by project)`.
-  - Queries `service.search({ query, category, limit, includeGlobal, includeShadowed })`.
+  - `--as-of <YYYY-MM-DD|ISO>` reconstructs the temporal state and recency clock at T (see §3c);
+    `--recency-half-life <days>` overrides the 90-day default; `--explain` adds `bm25`, `keyBoost`,
+    `recencyFactor` and `score` per result. `--json` always includes `score` and `asOf` when
+    requested, plus the explanation fields with `--explain`.
+  - Queries `service.search({ query, category, limit, includeGlobal, includeShadowed, asOf, recencyHalfLifeDays, explain })`.
   - Formats output with ANSI styling:
     - Bold category badge: `[DECISION]`, `[CONVENTION]`, `[BUGFIX]`, `[ARCHITECTURE]`, `[DISCOVERY]`
-    - Observation title and BM25 rank score: `(score: 0.123)`
+    - Observation title and final score: `(score: 0.123)`
+    - With `--explain`: a dim line with `bm25:`, `keyBoost:`, `recencyFactor:` and `score:`
     - Topic key (when present): `Topic: <key>`
     - Flattened content snippet clamped to 150 characters with trailing `...`
     - Code symbol linkages: `Symbols: <path1>, <path2>`
+  - Invalid dates or recency half-lives print a clear error and set `process.exitCode = 1`.
   - Guarantees database closure in `finally`.
 
 #### 2a. `muninn memory save`
@@ -803,6 +871,9 @@ flowchart TD
     oldest first; the CLI prints each entry's timestamp, category, title, id, scope, status, and the
     `supersedes` / `superseded_by` links. Only the active row is marked `(current)`.
   - `--scope` accepts `project` (default), `global`, or `all`; `--limit` is a positive integer.
+  - `--as-of <YYYY-MM-DD|ISO>` lists the rows active at T (including temporal scope precedence and,
+    for `--history`, the chain up to T). Human headers mention the as-of value; `--json` results
+    carry `asOf` per item (and top-level/entries for history).
   - `--json` prints the service result (an array for the default listing, `{ key, category, entries }`
     for history). Unknown keys print an explanatory message instead of failing.
 
@@ -881,19 +952,20 @@ flowchart TD
     ```
   - Calls `service.close?.()` in a mandatory `finally` block to release file locks.
 
-#### 5. `muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all]`
+#### 5. `muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all] [--as-of <YYYY-MM-DD|ISO>]`
 
 - **Purpose**: Prints the same bounded, deterministic session brief as the library and MCP tool.
 - **Workflow**:
   - Parses comma-separated `--paths` (at most 20) and an optional `--budget`: a positive integer
     (maximum 20,000; the service default is 8,000) or `all`. `--all` is the boolean shorthand for
     `--budget all`. `--all-scopes` includes shadowed global preferences marked `(shadowed by
-    project)`.
-  - Calls `readSessionBrief({ dbPath, projectRoot, paths, budgetChars })` directly, without
+    project)`. `--as-of` reconstructs the brief at T (see §3c); `--json` prints the structured
+    brief with top-level `asOf`.
+  - Calls `readSessionBrief({ dbPath, projectRoot, paths, budgetChars, asOf })` directly, without
     constructing a writable `MemoryService`.
   - Prints exactly `brief.markdown` to stdout. Missing/corrupt databases produce an empty,
-    explanatory brief instead of an error; path escapes, excessive paths, and invalid budgets set
-    `process.exitCode = 1`.
+    explanatory brief instead of an error; path escapes, excessive paths, invalid budgets and
+    invalid as-of values set `process.exitCode = 1`.
 
 #### 6. `muninn mcp run`
 - **Purpose**: Spawns and manages the long-running Model Context Protocol stdio server process.
@@ -1685,6 +1757,12 @@ supersession events come from `updated_at` plus `superseded_by`, for both record
 carries timestamp, type, scope, summary and origin id, and the query filters by type/scope, orders
 ascending or descending, and is bounded. No timeline table exists, so the feature works on every
 database version that has the underlying records.
+
+As-of views (`asOf` / `--as-of`, see §3c) reuse the same append-only records to reconstruct what
+was active at any T: `created_at <= T` and not superseded by a successor created at or before T,
+with project-over-global shadowing recalculated at T. Search recency uses T as its clock. The
+reconstruction is read-only and limited by SQLite's second-resolution timestamps; rows sharing a
+second are ordered by `rowid`.
 
 ## 9. Terminal UI (TUI)
 

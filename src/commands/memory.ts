@@ -169,17 +169,18 @@ Usage:
         [--key <k>] [--supersedes <k>] [--scope project|global]
         [--agent <name>] [--session <id>] [--tags a,b] [--files a,b] [--json]
   muninn memory list [--key <k>] [--category <cat>] [--history <k>]
-        [--scope project|global|all] [--limit <n>] [--json]
+        [--scope project|global|all] [--limit <n>] [--as-of <date>] [--json]
   muninn memory diff <key> [--from <id|vN>] [--to <id|vN>]
         [--category <cat>] [--scope project|global] [--json]
   muninn memory revert <key> --to <id|vN> [--reason <text>]
         [--category <cat>] [--scope project|global] [--json]
   muninn memory promote <key> [--category <cat>] [--reason <text>] [--json]
   muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>]
-        [--global] [--all-scopes] [--json]
+        [--global] [--all-scopes] [--json] [--explain]
+        [--as-of <YYYY-MM-DD|ISO>] [--recency-half-life <days>]
   muninn memory sync [--import] [--file <path>] [--project <path>]
   muninn memory index [files...] [--project <path>] [--db <path>]
-  muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all] [--all-scopes] [--full] [--db <path>]
+  muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all] [--all-scopes] [--full] [--as-of <YYYY-MM-DD|ISO>] [--db <path>]
   muninn memory dedup [--dry-run] [--project <path>] [--db <path>] [--json]
   muninn memory handoff [status|list|history|search <q>|show <id>]
         [--goal <t> --state <s>|--close] [--limit <n>] [--active] [--json]
@@ -193,7 +194,7 @@ Subcommands:
   revert   Append a new active version from an earlier one; --to selects the version
   promote  Copy the active project entry for a key to global scope, superseding
            the active global entry when one exists (project entry stays active)
-  search   Search observations with BM25 relevance ranking
+  search   Search observations with explainable BM25 + topic key + recency ranking
   sync     Export observations to disk (.jsonl) or import with --import
   index    Index AST symbols and dependencies into Muninn memory
   brief    Print a bounded read-only session brief (Markdown; --all for the
@@ -529,17 +530,27 @@ export async function handleMemoryCommand(
   if (subcommand === "list") {
     const service = new MemoryService({ dbPath, projectRoot });
     try {
-      rejectBareFlags(args, ["--history", "--key", "--category", "--scope", "--limit"]);
+      rejectBareFlags(args, [
+        "--history",
+        "--key",
+        "--category",
+        "--scope",
+        "--limit",
+        "--as-of",
+      ]);
       const historyKey = stringOption(args, "--history")?.trim();
       const key = stringOption(args, "--key")?.trim() || undefined;
       const category = stringOption(args, "--category")?.trim() || undefined;
       const scope = scopeOption(stringOption(args, "--scope"), true);
       const limit = numericOption(args["--limit"], "--limit");
+      const rawAsOf = stringOption(args, "--as-of");
+      const asOf = rawAsOf !== undefined ? rawAsOf.trim() : undefined;
 
       if (historyKey) {
         const history = service.getObservationHistory(historyKey, {
           category,
           scope,
+          asOf,
         });
         if (args["--json"]) {
           console.log(JSON.stringify(history, null, 2));
@@ -551,7 +562,7 @@ export async function handleMemoryCommand(
         }
         console.log(
           chalk.bold(
-            `History for key "${historyKey}" (oldest first, ${history.entries.length} entries)`
+            `History for key "${historyKey}" (oldest first, ${history.entries.length} entries${asOf ? `, as of ${asOf}` : ""})`
           )
         );
         for (const entry of history.entries) {
@@ -585,6 +596,7 @@ export async function handleMemoryCommand(
         category,
         scope,
         limit,
+        asOf,
       });
       if (args["--json"]) {
         console.log(JSON.stringify(entries, null, 2));
@@ -595,7 +607,9 @@ export async function handleMemoryCommand(
         return;
       }
       console.log(
-        chalk.bold(`Active memory (${scope}, ${entries.length} entries)`)
+        chalk.bold(
+          `Active memory (${scope}, ${entries.length} entries${asOf ? `, as of ${asOf}` : ""})`
+        )
       );
       for (const entry of entries) {
         const marker = entry.is_current
@@ -639,6 +653,32 @@ export async function handleMemoryCommand(
       return;
     }
 
+    if (args["--as-of"] === true) {
+      console.error(chalk.red("Error: --as-of requires a value"));
+      process.exitCode = 1;
+      return;
+    }
+    if (args["--recency-half-life"] === true) {
+      console.error(chalk.red("Error: --recency-half-life requires a value"));
+      process.exitCode = 1;
+      return;
+    }
+    const rawAsOf = stringOption(args, "--as-of");
+    const asOf = rawAsOf !== undefined ? rawAsOf.trim() : undefined;
+    let recencyHalfLifeDays: number | undefined;
+    const rawHalfLife = stringOption(args, "--recency-half-life");
+    if (rawHalfLife !== undefined) {
+      const parsed = Number(rawHalfLife);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        console.error(
+          chalk.red("Error: --recency-half-life requires a positive number of days")
+        );
+        process.exitCode = 1;
+        return;
+      }
+      recencyHalfLifeDays = parsed;
+    }
+
     const category =
       typeof args["--category"] === "string" ? args["--category"] : undefined;
     const parsedLimit =
@@ -646,6 +686,7 @@ export async function handleMemoryCommand(
         ? Math.floor(Number(args["--limit"]))
         : undefined;
     const limit = parsedLimit && parsedLimit > 0 ? parsedLimit : 10;
+    const explain = args["--explain"] === true;
 
     const service = new MemoryService({ dbPath, projectRoot });
     try {
@@ -656,6 +697,9 @@ export async function handleMemoryCommand(
         limit,
         includeGlobal: Boolean(args["--global"]) || allScopes,
         includeShadowed: allScopes,
+        asOf,
+        recencyHalfLifeDays,
+        explain,
       });
 
       if (args["--json"]) {
@@ -668,6 +712,9 @@ export async function handleMemoryCommand(
         return;
       }
 
+      if (asOf) {
+        console.log(chalk.dim(`As of: ${asOf}`));
+      }
       console.log(
         chalk.bold(
           `Found ${results.length} result(s) for "${query.trim()}" (BM25 ranked):`
@@ -676,7 +723,9 @@ export async function handleMemoryCommand(
 
       for (const obs of results) {
         const categoryTag = chalk.cyan(`[${obs.category.toUpperCase()}]`);
-        const rankScore = chalk.gray(`(score: ${obs.rank.toFixed(3)})`);
+        const score =
+          typeof obs.score === "number" ? obs.score : obs.rank;
+        const rankScore = chalk.gray(`(score: ${score.toFixed(3)})`);
         const statusTag = obs.status === "active"
           ? chalk.green("(current)")
           : chalk.yellow(`(${obs.status})`);
@@ -686,6 +735,19 @@ export async function handleMemoryCommand(
         console.log(
           `\n${categoryTag} ${chalk.bold(obs.title)} ${statusTag}${shadowTag} ${rankScore}`
         );
+
+        if (explain) {
+          const parts = [
+            `bm25: ${(obs.bm25 ?? 0).toFixed(4)}`,
+            `keyBoost: ${(obs.keyBoost ?? 0).toFixed(4)}`,
+            `recencyFactor: ${(obs.recencyFactor ?? 0).toFixed(4)}`,
+          ];
+          if (obs.entityBoost !== undefined) {
+            parts.push(`entityBoost: ${obs.entityBoost.toFixed(4)}`);
+          }
+          parts.push(`score: ${score.toFixed(4)}`);
+          console.log(`  ${chalk.dim(parts.join("  "))}`);
+        }
 
         if (obs.topic_key) {
           console.log(`  ${chalk.dim("Topic:")} ${obs.topic_key}`);
@@ -705,6 +767,11 @@ export async function handleMemoryCommand(
           console.log(`  ${chalk.dim("Symbols:")} ${chalk.yellow(symbols)}`);
         }
       }
+    } catch (err: unknown) {
+      console.error(
+        chalk.red(`Error: ${err instanceof Error ? err.message : String(err)}`)
+      );
+      process.exitCode = 1;
     } finally {
       service.close?.();
     }
@@ -787,6 +854,14 @@ export async function handleMemoryCommand(
       }
     }
 
+    if (args["--as-of"] === true) {
+      console.error(chalk.red("Error: --as-of requires a value"));
+      process.exitCode = 1;
+      return;
+    }
+    const rawBriefAsOf = stringOption(args, "--as-of");
+    const asOf = rawBriefAsOf !== undefined ? rawBriefAsOf.trim() : undefined;
+
     try {
       const brief = readSessionBrief({
         dbPath,
@@ -795,7 +870,12 @@ export async function handleMemoryCommand(
         budgetChars,
         detail: args["--full"] === true ? "full" : undefined,
         includeShadowed: args["--all-scopes"] === true,
+        asOf,
       });
+      if (args["--json"]) {
+        console.log(JSON.stringify(brief, null, 2));
+        return;
+      }
       console.log(brief.markdown);
     } catch (err: unknown) {
       console.error(
