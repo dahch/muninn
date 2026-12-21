@@ -121,6 +121,10 @@ Usage:
         [--key <k>] [--supersedes <k>] [--scope project|global] [--json]
   muninn memory list [--key <k>] [--category <cat>] [--history <k>]
         [--scope project|global|all] [--limit <n>] [--json]
+  muninn memory diff <key> [--from <id|vN>] [--to <id|vN>]
+        [--category <cat>] [--scope project|global] [--json]
+  muninn memory revert <key> --to <id|vN> [--reason <text>]
+        [--category <cat>] [--scope project|global] [--json]
   muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>]
   muninn memory sync [--import] [--file <path>] [--project <path>]
   muninn memory index [files...] [--project <path>] [--db <path>]
@@ -152,8 +156,8 @@ Usage:
                [--portable|--no-portable] [--no-rules] [--force] [--dry-run] [--status] [--init]
 
 Commands:
-  memory   query and manage the persistent codebase memory (init, save, list, search,
-           sync, index, brief, handoff)
+  memory   query and manage the persistent codebase memory (init, save, list, diff,
+           revert, search, sync, index, brief, handoff)
   timeline derive chronological activity from observations, handoffs and supersessions
   tui      inspect memory, history, timeline and help in an interactive terminal
   seed     bootstrap memory from README, ADRs, manifests and the directory tree

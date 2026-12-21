@@ -5,6 +5,18 @@ import Database from "better-sqlite3";
 import { assertDocPath } from "../util/path-safety.js";
 import { plural } from "../util/plural.js";
 import { planSearchQuery } from "./search-plan.js";
+import {
+  buildObservationChain,
+  chainVersionAt,
+  computeObservationDiff,
+  resolveChainSelector,
+  type ChainScope,
+  type ObservationChain,
+  type ObservationDiffOptions,
+  type ObservationDiffResult,
+  type RevertObservationOptions,
+  type RevertObservationResult,
+} from "./memory-versioning.js";
 import { checkIndexFreshness } from "../graph/indexer.js";
 import {
   deriveProjectUid,
@@ -486,6 +498,8 @@ export interface IMemoryService {
     key: string,
     options?: ObservationHistoryOptions
   ): ObservationHistory;
+  diffObservation(key: string, options?: ObservationDiffOptions): ObservationDiffResult;
+  revertObservation(key: string, options: RevertObservationOptions): RevertObservationResult;
   getTimeline(options?: TimelineOptions): TimelineEvent[];
   dedupObservations(options?: DedupOptions): DedupReport;
   linkSymbol(
@@ -3426,6 +3440,205 @@ export class MemoryService implements IMemoryService {
       }
     );
     return { key: trimmed, category: category ?? null, entries };
+  }
+
+  private resolveChainScope(value: ChainScope | null | undefined): ChainScope {
+    if (value === undefined || value === null) return "project";
+    if (value === "project" || value === "global") return value;
+    throw new Error(`Invalid scope "${value}"; expected "project" or "global"`);
+  }
+
+  private normalizeChainCategory(category: string | null | undefined): string | null {
+    if (category === undefined || category === null) return null;
+    const trimmed = typeof category === "string" ? category.trim() : "";
+    if (!trimmed) return null;
+    if (!(VALID_CATEGORIES as readonly string[]).includes(trimmed)) {
+      throw new Error(
+        `Invalid category "${category}". Allowed categories: ${VALID_CATEGORIES.join(", ")}`
+      );
+    }
+    return trimmed;
+  }
+
+  private loadObservationChain(
+    scope: ChainScope,
+    key: string,
+    category: string | null
+  ): ObservationChain {
+    if (scope === "global" && !this.isGlobalProject()) {
+      const globalDb = this.openGlobalReadOnly();
+      if (!globalDb) {
+        throw new Error(
+          `No observations found for key "${key}" in global scope (global store is unavailable)`
+        );
+      }
+      try {
+        return buildObservationChain({
+          db: globalDb,
+          key,
+          category,
+          scope: "global",
+        });
+      } finally {
+        globalDb.close();
+      }
+    }
+    return buildObservationChain({
+      db: this._db,
+      key,
+      category,
+      scope,
+      projectId: scope === "project" ? this._currentProject.id : null,
+    });
+  }
+
+  /**
+   * Read-only unified diff between two versions of a topic key. The default
+   * pair is the version before the latest and the latest (the active entry when
+   * the chain is linear).
+   */
+  public diffObservation(
+    key: string,
+    options: ObservationDiffOptions = {}
+  ): ObservationDiffResult {
+    const trimmedKey = requireNonEmpty(key, "Topic key");
+    const scope = this.resolveChainScope(options.scope);
+    const category = this.normalizeChainCategory(options.category);
+    const chain = this.loadObservationChain(scope, trimmedKey, category);
+    if (chain.entries.length < 2) {
+      const only = chain.entries[0];
+      throw new Error(
+        `Key "${trimmedKey}" has only one version (v1, ${only.id}); a diff requires at least two versions`
+      );
+    }
+    const length = chain.entries.length;
+    const fromIndex =
+      options.from !== undefined && options.from !== null
+        ? resolveChainSelector(chain.entries, options.from, "from")
+        : length - 2;
+    const toIndex =
+      options.to !== undefined && options.to !== null
+        ? resolveChainSelector(chain.entries, options.to, "to")
+        : length - 1;
+    return computeObservationDiff(chain, fromIndex, toIndex);
+  }
+
+  /**
+   * Append-only revert: creates a new active observation with the title and
+   * content of the destination version and supersedes the single active entry.
+   * A chain with zero or multiple active entries is a conflict and fails; when
+   * the active entry already carries the destination title and content the
+   * operation is an informative no-op, which keeps repeated reverts idempotent.
+   */
+  public revertObservation(
+    key: string,
+    options: RevertObservationOptions
+  ): RevertObservationResult {
+    const trimmedKey = requireNonEmpty(key, "Topic key");
+    const toSelector = requireNonEmpty(options?.to, "Target version");
+    const scope = this.resolveChainScope(options?.scope);
+    const category = this.normalizeChainCategory(options?.category);
+    const reason =
+      typeof options?.reason === "string" ? options.reason.trim() : "";
+
+    if (scope === "global" && !this.isGlobalProject()) {
+      const global = new MemoryService({
+        dbPath: globalMemoryDbPath(this._env),
+        projectRoot: globalMemoryDir(this._env),
+        env: this._env,
+      });
+      try {
+        return global.revertObservation(trimmedKey, {
+          ...options,
+          reason: reason || null,
+          scope: "global",
+        });
+      } finally {
+        global.close(true);
+      }
+    }
+
+    const chain = this.loadObservationChain(scope, trimmedKey, category);
+    const active = chain.entries.filter((entry) => entry.status === "active");
+    if (active.length > 1) {
+      throw new Error(
+        `Cannot revert key "${trimmedKey}": the chain has ${active.length} active observations (${active
+          .map((entry) => entry.id)
+          .join(", ")}); resolve the conflict first`
+      );
+    }
+    if (active.length === 0) {
+      throw new Error(
+        `Cannot revert key "${trimmedKey}": the chain has no active observation to supersede`
+      );
+    }
+
+    const targetIndex = resolveChainSelector(chain.entries, toSelector, "to");
+    const target = chainVersionAt(chain.entries, targetIndex);
+    const activeEntry = active[0];
+    const activeIndex = chain.entries.findIndex(
+      (entry) => entry.id === activeEntry.id
+    );
+    const currentActive = chain.entries[activeIndex];
+
+    if (target.id === currentActive.id) {
+      return {
+        key: trimmedKey,
+        category: chain.category,
+        scope,
+        changed: false,
+        target,
+        superseded: null,
+        observation: this.loadObservation(currentActive.id),
+        reason: reason || null,
+        message: `v${target.version} (${target.id}) is already active for key "${trimmedKey}"; nothing to do.`,
+      };
+    }
+
+    if (
+      currentActive.title === target.title &&
+      currentActive.content === target.content
+    ) {
+      return {
+        key: trimmedKey,
+        category: chain.category,
+        scope,
+        changed: false,
+        target,
+        superseded: null,
+        observation: this.loadObservation(currentActive.id),
+        reason: reason || null,
+        message: `Key "${trimmedKey}" already has the title and content of v${target.version} (${target.id}) in active observation ${currentActive.id}; nothing to do.`,
+      };
+    }
+
+    const targetEntry = chain.entries[targetIndex];
+    const tags = parseJsonArray(targetEntry.tags);
+    if (reason) {
+      const reasonTag = `revert-reason: ${reason}`;
+      if (!tags.includes(reasonTag)) tags.push(reasonTag);
+    }
+    const saved = this.saveObservation({
+      category: chain.category,
+      title: target.title,
+      content: target.content,
+      topicKey: trimmedKey,
+      supersedes: trimmedKey,
+      scope: chain.scope,
+      tags: tags.length > 0 ? tags : null,
+      agent: "muninn-revert",
+    });
+    return {
+      key: trimmedKey,
+      category: chain.category,
+      scope,
+      changed: true,
+      target,
+      superseded: chainVersionAt(chain.entries, activeIndex),
+      observation: saved,
+      reason: reason || null,
+      message: `Reverted key "${trimmedKey}" to v${target.version} (${target.id}): created v${chain.entries.length + 1} (${saved.id}) superseding v${activeIndex + 1} (${currentActive.id})`,
+    };
   }
 
   /** Follows the key's seed rows plus every link that belongs to the chain. */

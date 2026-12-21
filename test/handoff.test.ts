@@ -507,6 +507,7 @@ describe("MCP activation", () => {
     expect(instructions).toContain("muninn_explore");
     expect(instructions).toContain("muninn_graph");
     expect(instructions).toContain("muninn_code_search");
+    expect(instructions).toContain("muninn_diff");
     expect(instructions).toContain("muninn_verify_contract");
     expect(instructions).toContain("supersedes");
     expect(instructions).toContain("includeSuperseded");

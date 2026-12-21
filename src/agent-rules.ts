@@ -38,8 +38,8 @@ export const MUNINN_RULES_BULLETS: readonly string[] = [
   ].join("\n"),
   [
     "- **Read history when a decision changed.** Pass `includeSuperseded: true` to `muninn_search` or",
-    "  `muninn_context` to see older entries and why they changed. For humans use `muninn memory history <key>`,",
-    "  `muninn timeline`, or the TUI audit view.",
+    "  `muninn_context`, and call `muninn_diff` for a read-only unified diff between two versions of a key.",
+    "  For humans use `muninn memory history <key>`, `muninn memory diff <key>` / `revert`, `muninn timeline`, or the TUI.",
   ].join("\n"),
   [
     "- **Hand off before finishing.** Call `muninn_handoff` with the goal, current state, next steps and open",

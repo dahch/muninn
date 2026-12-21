@@ -49,7 +49,7 @@ branch `main`, last commit `8fa6d52`.
 | Read-only session brief | ✅ bounded, deterministic, fail-open, path selection, tiered search with summary/full detail | `readSessionBrief`, `muninn_bootstrap`, `memory brief` |
 | JSONL export/import | ✅ atomic, path-screened, idempotent by ID | `syncToDisk`, `importFromDisk` |
 | Agent setup | ✅ 9 destinations (DSH manual), JSON + Codex TOML + portable, per-agent rules (dedicated or marked) and opt-in hooks | `src/setup/` |
-| MCP surface | ✅ 13 tools, Zod-validated, bounded stdio | `src/mcp/server.ts` |
+| MCP surface | ✅ 14 tools, Zod-validated, bounded stdio | `src/mcp/server.ts` |
 | Safety | ✅ symlink/containment screens, atomic writes, 0600/0700 | `src/util/path-safety.ts` |
 
 ### 2.2 What does not meet the goal
@@ -204,6 +204,8 @@ Follow the CodeGraph lesson: one strong tool, a small menu.
 - `muninn_graph` — `relation: callers | callees | impact | implementations | imports | cycles | tests`.
 - `muninn_code_search` — symbol/file search with kind/language filters.
 - `muninn_save`, `muninn_search`, `muninn_context`, `muninn_link_symbol`, `muninn_stats` — kept.
+- `muninn_diff` — read-only unified diff between two versions of a key (same JSON contract as the
+  CLI); revert stays on the CLI/service surface.
 - `muninn_handoff` — `mode: start | checkpoint | end`, writing the handoff record.
 - `muninn_project` — `action: use | status | index`; lets an agent pick a project when the cwd
   is not it, and refresh a stale index.

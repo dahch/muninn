@@ -170,7 +170,7 @@ are flagged so affected tests can be reported). TypeScript and JavaScript shall 
 
 ### MCP, CLI, and contract verification
 
-**REQ-15 — Preserve the MCP server contract.** Keep the tools `muninn_save`, `muninn_search`, `muninn_context`, `muninn_link_symbol`, `muninn_stats`, `muninn_inspect_symbol`, `muninn_verify_contract`, and `muninn_bootstrap`. Existing tool names and required arguments remain compatible. Retain Zod validation, supported snake_case aliases, safe argument normalization, structured errors, and bounded stdio transport behavior.
+**REQ-15 — Preserve the MCP server contract.** Keep the tools `muninn_save`, `muninn_search`, `muninn_context`, `muninn_link_symbol`, `muninn_stats`, `muninn_inspect_symbol`, `muninn_verify_contract`, and `muninn_bootstrap`. Existing tool names and required arguments remain compatible. Retain Zod validation, supported snake_case aliases, safe argument normalization, structured errors, and bounded stdio transport behavior. The read-only `muninn_diff` tool returns the same JSON diff contract as `muninn memory diff --json`; revert is CLI/service-only and is not exposed through MCP.
 
 **AC-15**
 - All eight tools remain callable and the seven pre-existing tool contracts remain compatible.

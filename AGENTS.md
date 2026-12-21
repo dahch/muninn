@@ -121,8 +121,8 @@ for the staged setup scope.
 - **Supersede explicitly.** If the active key already exists, pass `supersedes: "<key>"`; without it the save
   is rejected. The previous entry stays intact in history with `superseded_by` and is never deleted.
 - **Read history when a decision changed.** Pass `includeSuperseded: true` to `muninn_search` or
-  `muninn_context` to see older entries and why they changed. For humans use `muninn memory history <key>`,
-  `muninn timeline`, or the TUI audit view.
+  `muninn_context`, and call `muninn_diff` for a read-only unified diff between two versions of a key.
+  For humans use `muninn memory history <key>`, `muninn memory diff <key>` / `revert`, `muninn timeline`, or the TUI.
 - **Hand off before finishing.** Call `muninn_handoff` with the goal, current state, next steps and open
   questions. This is required: it lets a later session start without re-reading the project.
 - **Keep the graph fresh.** If the code index is empty or stale, call `muninn_project` action `index`; use

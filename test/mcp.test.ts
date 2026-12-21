@@ -86,7 +86,7 @@ describe("Muninn MCP Server (Model Context Protocol)", () => {
       const response = await client.listTools();
       expect(response).toBeDefined();
       expect(response.tools).toBeInstanceOf(Array);
-      expect(response.tools).toHaveLength(13);
+      expect(response.tools).toHaveLength(14);
 
       const toolNames = response.tools.map((t) => t.name);
       expect(toolNames).toContain("muninn_save");
@@ -102,6 +102,8 @@ describe("Muninn MCP Server (Model Context Protocol)", () => {
       expect(toolNames).toContain("muninn_explore");
       expect(toolNames).toContain("muninn_graph");
       expect(toolNames).toContain("muninn_code_search");
+      expect(toolNames).toContain("muninn_diff");
+      expect(toolNames.some((name) => /revert/i.test(name))).toBe(false);
 
       // Verify static exports match
       expect(TOOL_NAMES).toEqual([
@@ -118,8 +120,9 @@ describe("Muninn MCP Server (Model Context Protocol)", () => {
         "muninn_explore",
         "muninn_graph",
         "muninn_code_search",
+        "muninn_diff",
       ]);
-      expect(MUNINN_TOOLS).toHaveLength(13);
+      expect(MUNINN_TOOLS).toHaveLength(14);
     });
 
     it("verifies tool schemas have valid property structures and descriptions", async () => {
@@ -1683,6 +1686,8 @@ describe("Muninn MCP Server (Model Context Protocol)", () => {
         neighbors: vi.fn().mockReturnValue(null),
         getStats: vi.fn().mockReturnValue({ projects: 1, observations: 0, entities: 0, links: 0 }),
         getSessionBrief: vi.fn(),
+        diffObservation: vi.fn(),
+        revertObservation: vi.fn(),
         syncToDisk: vi.fn(),
         importFromDisk: vi.fn(),
         close: vi.fn(),
@@ -1766,6 +1771,43 @@ describe("Muninn MCP Server (Model Context Protocol)", () => {
     });
   });
 
+  describe("muninn_diff Execution", () => {
+    it("returns a read-only unified diff JSON object for a key chain", async () => {
+      const first = service.saveObservation({
+        category: "decision",
+        title: "Storage v1",
+        content: "Line one\nLine two",
+        topicKey: "mcp-diff-key",
+      });
+      service.saveObservation({
+        category: "decision",
+        title: "Storage v2",
+        content: "Line one\nLine TWO",
+        supersedes: "mcp-diff-key",
+      });
+
+      const callResult = (await client.callTool({
+        name: "muninn_diff",
+        arguments: { key: "mcp-diff-key" },
+      })) as { content: Array<{ type: string; text: string }>; isError?: boolean };
+      expect(callResult.isError).toBeFalsy();
+      const data = JSON.parse(callResult.content[0].text);
+      expect(data.key).toBe("mcp-diff-key");
+      expect(data.category).toBe("decision");
+      expect(data.scope).toBe("project");
+      expect(data.from.id).toBe(first.id);
+      expect(data.from.version).toBe(1);
+      expect(data.to.version).toBe(2);
+      expect(data.titleChanged).toBe(true);
+      expect(data.contentChanged).toBe(true);
+      expect(data.diff).toContain("--- v1");
+      expect(data.diff).toContain("+++ v2");
+      expect(data.diff).toContain("-Line two");
+      expect(data.diff).toContain("+Line TWO");
+      expect(callResult.content[0].text).not.toContain("revert");
+    });
+  });
+
   describe("Declarative Tool Registry (REV-003)", () => {
     it("defines structured TOOL_REGISTRY mapping tool names to definitions", () => {
       expect(TOOL_REGISTRY).toBeDefined();
@@ -1783,6 +1825,7 @@ describe("Muninn MCP Server (Model Context Protocol)", () => {
         "muninn_graph",
         "muninn_code_search",
         "muninn_verify_contract",
+        "muninn_diff",
       ]);
 
       for (const [key, toolDef] of Object.entries(TOOL_REGISTRY)) {

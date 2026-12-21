@@ -576,6 +576,8 @@ export interface IMemoryService {
   saveObservation(input: SaveObservationInput): ObservationWithEntities;
   search(options: SearchOptions): SearchResult[];
   getContext(options?: ContextOptions): ObservationWithEntities[];
+  diffObservation(key: string, options?: ObservationDiffOptions): ObservationDiffResult;
+  revertObservation(key: string, options: RevertObservationOptions): RevertObservationResult;
   linkSymbol(
     inputOrObsId: LinkSymbolInput | string,
     symbol?: SymbolInput | string
@@ -634,6 +636,7 @@ The exported `MUNINN_TOOLS: Tool[]` array is dynamically generated from `TOOL_RE
 | `muninn_explore` | `MuninnExploreSchema` | `question`, optional `paths`, `budget`, `limit` | `buildExplore`: budgeted Markdown with source, callers, callees and related decisions (ADR-23) |
 | `muninn_graph` | `MuninnGraphSchema` | `query`: node | callers | callees | impact | implementations | imports | cycles | tests | files; `target`, `depth`, `limit` | Bounded graph queries over the `code_*` tables |
 | `muninn_code_search` | `MuninnCodeSearchSchema` | `query`, optional `language`, `kind`, `limit` | FTS5 symbol search |
+| `muninn_diff` | `MuninnDiffSchema` | - `key`: Trimmed string, 1–256 chars<br>- `from` / `to`: Optional trimmed string (`vN`, full id or unique id prefix)<br>- `category`: Optional category enum<br>- `scope`: Optional `project` or `global` | Read-only `service.diffObservation(key, { from, to, category, scope })`, returning the same JSON diff object as `muninn memory diff --json` |
 | `muninn_verify_contract` | `MuninnVerifyContractSchema` | - `files`: Optional array of strings or single string (transformed to array), max 500 items, 1–1,000 chars per path<br>- `projectRoot` / `project_root`: Optional trimmed string (enforced inside permitted project root)<br>- `configFile` / `tsconfig` / `config_file`: Optional explicit tsconfig path, contained to the project root | `verifyTypeScriptContracts(targetRoot, files, { configFile })` returning `{ valid, errorsCount, diagnostics, summary, truncated, environment, configFiles }` with line/column locations and visual code snippets |
 
 #### Symbol Schema Refinement (`SymbolSchema`)
@@ -708,6 +711,7 @@ flowchart TD
     MEM --> SUBCMD{"subcommand"}
     SUBCMD -- "init" --> INIT["new MemoryService / ensureProject"]
     SUBCMD -- "search" --> SRCH["MemoryService.search() (BM25)"]
+    SUBCMD -- "diff / revert" --> VER["MemoryService.diffObservation() / revertObservation()"]
     SUBCMD -- "sync" --> SYNC["MemoryService.syncToDisk() / importFromDisk()"]
     SUBCMD -- "index" --> IDX["indexFilesIntoMuninn()"]
     SUBCMD -- "brief" --> BRIEF["readSessionBrief() (read-only Markdown)"]
@@ -797,6 +801,38 @@ flowchart TD
   - `--scope` accepts `project` (default), `global`, or `all`; `--limit` is a positive integer.
   - `--json` prints the service result (an array for the default listing, `{ key, category, entries }`
     for history). Unknown keys print an explanatory message instead of failing.
+
+#### 2c. `muninn memory diff <key>`
+- **Purpose**: Read-only unified diff between two versions of one key.
+- **Workflow**:
+  - Resolves the chronological chain for `(key, category, scope)` from `supersedes` and
+    `superseded_by` (the category is inferred when the key belongs to one category; a key shared by
+    several categories requires `--category`). Entries are numbered `v1...vN` oldest first.
+  - Defaults to `from = v(N-1)` and `to = vN`; `--from` and `--to` accept `vN`, a full id or a
+    unique id prefix. A missing key, missing version, ambiguous prefix, single-element chain or
+    contradictory selector fails with exit code 1.
+  - Prints the change summary (only title, only content, both, or nothing) and a unified diff with
+    `--- v2 (id)` / `+++ v3 (id)` headers; title and content hunks are labelled separately.
+  - `--json` returns `{ key, category, scope, from: { id, version, created_at, title, content }, to:
+    { ... }, titleChanged, contentChanged, diff }`; `diff` is an empty string when nothing changed.
+
+#### 2d. `muninn memory revert <key> --to <id|vN>`
+- **Purpose**: Restore an earlier version append-only.
+- **Workflow**:
+  - Since `MemoryService.revertObservation` resolves the same chain and fails when the chain has
+    zero or multiple active observations, direct `supersedes` chains stay unambiguous.
+  - When the destination is already active, or when the single active entry already has the
+    destination title and content, the command is an informative no-op with exit code 0, which makes
+    repeated reverts idempotent.
+  - Otherwise it saves a new active observation with the destination title, content, category,
+    scope and tags, sets `supersedes` to the current active version, and retires the previous active
+    row through the normal supersession path. Nothing is deleted or rewritten.
+  - `--reason` is stored as a visible `revert-reason: <text>` tag on the new observation (with
+    `agent: "muninn-revert"` provenance) and printed in the CLI; the restored title and content stay
+    byte-identical to the destination version. Human `muninn memory list --history <key>` prints an
+    `agent:` / `tags:` line when either is present, and human `muninn memory diff` prints
+    `Revert reason: ...` when the destination version carries the tag. `--json` prints the service
+    result object.
 
 #### 3. `muninn memory sync [--import]`
 - **Purpose**: Exports observations to the portable `memories.jsonl` or imports them from an existing `.jsonl` file.
@@ -1293,9 +1329,10 @@ Rules are managed per resolved project-contained path, not per agent: selected a
 rules file (most notably the `AGENTS.md` destinations) are grouped before inspection or writing, so one
 file receives at most one block and one report. The text lives in one dependency-free module,
 `src/agent-rules.ts`, and every surface derives from `MUNINN_RULES_BULLETS`: the marked block, the
-dedicated-file content, and the MCP `initialize` instructions. The bullets cover all thirteen
+dedicated-file content, and the MCP `initialize` instructions. The bullets cover all fourteen
 registered tools and the memory conventions (bootstrap/workspace selection, tool map, `topicKey` and
-`scope`, provenance, explicit `supersedes`, history with `includeSuperseded`, handoff, graph
+`scope`, provenance, explicit `supersedes`, history with `includeSuperseded` and `muninn_diff`,
+handoff, graph
 freshness/indexing, contract verification with `environment: true`, and the no-manual-SQLite/JSONL
 boundary). No surface keeps a second tool list.
 
@@ -1526,7 +1563,9 @@ section is the contract a contributor implements and tests.
 ### 8.5 MCP surface
 
 `muninn_explore` returns Markdown directly (like `muninn_bootstrap`); `muninn_graph` and
-`muninn_code_search` return JSON. `muninn_project` is handled by the server itself because
+`muninn_code_search` return JSON. `muninn_diff` is read-only and returns the same JSON diff object as
+`muninn memory diff --json`; revert is deliberately not exposed over MCP. `muninn_project` is handled
+by the server itself because
 `action: "use"` switches the active project and reopens the service, and `action: "index"` refreshes
 the graph. The `initialize` response carries `buildServerInstructions()`, which derives from the same
 `MUNINN_RULES_BULLETS` as the setup rules. It keeps only the surface-specific context: the project
@@ -1538,9 +1577,18 @@ No tool list is duplicated in the server module.
 ### 8.6 Diagnostics
 
 `muninn doctor` reads the registry, opens the project database read-only, reports memory and graph
-counts, and probes the known agent configuration files (portable, Claude, OpenCode, Codex TOML, Pi,
+counts, probes the known agent configuration files (portable, Claude, OpenCode, Codex TOML, Pi,
 Cursor), classifying each entry as `registered`, `missing`, `legacy` (huginn binary), `pinned`
 (`--project`) or `malformed`.
+
+It also runs the read-only supersession-chain integrity check (`integrity` in `--json`): it groups
+keyed active observations by `(key, category, scope)`, reports more than one active entry, checks
+every `supersedes` target exists, detects cycles in `supersedes`/`superseded_by` links, and reports
+incoherent `superseded_by` links (missing target, or a successor whose `supersedes` disagrees; a
+NULL `supersedes` is treated as legacy data because `getObservationHistory` derives it). Each issue
+carries its type, message and sorted affected ids, which the text output lists under `Memory
+integrity`. Doctor stays read-only: pre-existing configuration warnings keep exit code 0, while any
+integrity issue makes the command exit 1 (the convention is documented in `src/commands/doctor.ts`).
 
 ### 8.7 Global memory
 
@@ -1581,6 +1629,17 @@ rewritten. `listObservations` returns only current rows by default and exposes `
 `getObservationHistory` walks both links (and reverse links from legacy rows) to return the complete
 chain oldest first. The CLI exposes the same contract as `muninn memory save`, `muninn memory list`
 and `muninn memory list --history <key>`.
+
+`diffObservation` resolves that chain chronologically (`v1...vN`) and computes a dependency-free
+unified diff of title and content, returning the source and destination version metadata plus
+`titleChanged`, `contentChanged` and `diff` (`""` when unchanged); the MCP `muninn_diff` tool is the
+read-only JSON projection of the same method. `revertObservation` appends a new active row copying
+the destination version's title, content, category, scope and tags, supersedes the single active
+entry and treats an already-active destination or identical active title/content as a no-op;
+multiple or zero active entries are conflicts. `--reason` is preserved as a `revert-reason:` tag on
+the new row without modifying title or content. `analyzeObservationIntegrity` is the read-only
+analysis behind `muninn doctor`; it reports multiple active entries per `(key, category, scope)`,
+dangling `supersedes`, cycles and incoherent `superseded_by` links with the affected ids.
 
 `getTimeline` is a pure derivation: observation and handoff creation events come from `created_at`;
 supersession events come from `updated_at` plus `superseded_by`, for both record types. The event

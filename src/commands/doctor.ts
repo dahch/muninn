@@ -28,6 +28,10 @@ import {
   resolveMcpPaths,
   resolveRulesPath,
 } from "../setup/registry.js";
+import {
+  analyzeObservationIntegrity,
+  type MemoryIntegrityReport,
+} from "../service/memory-versioning.js";
 
 export function printDoctorUsage(): void {
   console.log(`muninn doctor — diagnose Muninn across projects and agents
@@ -36,7 +40,8 @@ Usage:
   muninn doctor [--project <path>] [--json]
 
 Reports the resolved project and portable storage, memory and code-graph counts,
-and the state of every known agent MCP configuration. Read-only.
+memory-chain integrity, and the state of every known agent MCP configuration.
+Read-only. Broken supersession chains make the command exit 1.
 `);
 }
 
@@ -326,6 +331,19 @@ function countMemory(dbPath: string): {
   }
 }
 
+function readMemoryIntegrity(dbPath: string): MemoryIntegrityReport | null {
+  if (!fs.existsSync(dbPath)) return null;
+  let db: Database.Database | null = null;
+  try {
+    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    return analyzeObservationIntegrity(db);
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
 export async function handleDoctorCommand(
   args: Record<string, string | boolean | undefined>
 ): Promise<void> {
@@ -340,6 +358,7 @@ export async function handleDoctorCommand(
   });
   const dbPath = memoryDbPath(context.uid);
   const memory = countMemory(dbPath);
+  const integrity = memory.exists ? readMemoryIntegrity(dbPath) : null;
 
   let graph = null as ReturnType<typeof getIndexStatus> | null;
   let freshness = null as ReturnType<typeof checkIndexFreshness> | null;
@@ -473,6 +492,13 @@ export async function handleDoctorCommand(
   } else if ((memory.observations ?? 0) === 0) {
     warnings.push("Memory exists but is empty: run 'muninn seed' or save the first decision.");
   }
+  if (integrity && !integrity.ok) {
+    for (const issue of integrity.issues) {
+      warnings.push(
+        `Memory integrity: ${issue.message} (ids: ${issue.ids.join(", ")})`
+      );
+    }
+  }
   for (const rules of rulesProbes) {
     if (
       rules.state === "malformed" ||
@@ -492,6 +518,14 @@ export async function handleDoctorCommand(
     );
   }
 
+  // Exit-code convention: doctor stays read-only. Configuration and graph
+  // warnings keep the historical exit code 0, while broken memory supersession
+  // chains fail the command with exit code 1 (like `setup --status` does for
+  // malformed configurations).
+  if (integrity && !integrity.ok) {
+    process.exitCode = 1;
+  }
+
   if (args["--json"]) {
     console.log(
       JSON.stringify(
@@ -507,6 +541,7 @@ export async function handleDoctorCommand(
           },
           storage: { directory: projectStorageDir(context.uid), databasePath: dbPath },
           memory,
+          integrity,
           graph,
           graphFreshness: freshness,
           agents: probes,
@@ -536,6 +571,21 @@ export async function handleDoctorCommand(
     console.log(`  Observations: ${memory.observations ?? "unavailable"}`);
     console.log(`  Entities:     ${memory.entities ?? "unavailable"}`);
     console.log(`  Handoffs:     ${memory.handoffs ?? "unavailable"}`);
+  }
+
+  console.log("\nMemory integrity");
+  if (!memory.exists) {
+    console.log(chalk.dim("  Not checked (no memory database)."));
+  } else if (!integrity) {
+    console.log(chalk.yellow("  Unavailable (could not read observations)."));
+  } else if (integrity.ok) {
+    console.log(`  ${chalk.green("OK")} — no supersession-chain issues found.`);
+  } else {
+    console.log(`  ${chalk.yellow(`${integrity.issues.length} issue(s):`)}`);
+    for (const issue of integrity.issues) {
+      console.log(`  - [${issue.type}] ${issue.message}`);
+      console.log(chalk.dim(`    ids: ${issue.ids.join(", ")}`));
+    }
   }
 
   console.log("\nCode graph");
