@@ -6,6 +6,22 @@ import { assertDocPath } from "../util/path-safety.js";
 import { plural } from "../util/plural.js";
 import { planSearchQuery } from "./search-plan.js";
 import {
+  asOfActiveClause,
+  asOfExistsClause,
+  observationExistsAt,
+  resolveAsOf,
+  resolveNow,
+  successorCreatedAtExpr,
+  temporalStatusAt,
+  timestampMillis,
+  type ResolvedAsOf,
+} from "./as-of.js";
+import {
+  rankSearchCandidates,
+  resolveRecencyHalfLifeDays,
+  type RankingCandidate,
+} from "./search-ranking.js";
+import {
   buildObservationChain,
   chainVersionAt,
   computeObservationDiff,
@@ -102,26 +118,34 @@ export interface ListObservationsOptions {
   scope?: ObservationScope | "all" | null;
   includeSuperseded?: boolean | null;
   limit?: number | null;
+  /** Reconstruct the listing as it was at this date/instant. */
+  asOf?: string | Date | number | null;
+  as_of?: string | Date | number | null;
 }
 
 export interface ObservationListItem extends ObservationWithEntities {
-  /** `status === "active"`; exposed so every listing can label the current entry. */
+  /** `status === "active"` as of the requested time (now by default). */
   is_current: boolean;
+  asOf?: string;
 }
 
 export interface ObservationHistoryOptions {
   category?: ObservationCategory | string | null;
   scope?: ObservationScope | "all" | null;
+  asOf?: string | Date | number | null;
+  as_of?: string | Date | number | null;
 }
 
 export interface ObservationHistoryEntry extends ObservationWithEntities {
   is_current: boolean;
+  asOf?: string;
 }
 
 export interface ObservationHistory {
   key: string;
   category: string | null;
   entries: ObservationHistoryEntry[];
+  asOf?: string;
 }
 
 export type TimelineEventType = "observation" | "handoff" | "supersession";
@@ -281,10 +305,32 @@ export interface SearchOptions {
    * tiers. `all` keeps the strict conjunction only.
    */
   match?: "smart" | "all" | null;
+  /** Reconstruct the active knowledge state as it was at this date/instant. */
+  asOf?: string | Date | number | null;
+  as_of?: string | Date | number | null;
+  /** Injected clock for deterministic recency ranking (epoch ms, Date or ISO). */
+  now?: number | Date | string | null;
+  /** Recency half-life in days; defaults to DEFAULT_RECENCY_HALF_LIFE_DAYS (90). */
+  recencyHalfLifeDays?: number | null;
+  recency_half_life_days?: number | null;
+  /** Include bm25, keyBoost and recencyFactor fields per result. */
+  explain?: boolean | null;
 }
 
 export interface SearchResult extends ObservationWithEntities {
   rank: number;
+  /** Final explainable score: higher is better; ordering is score DESC, id ASC. */
+  score: number;
+  /** Present when `explain` is requested: normalized BM25 in [0, 1]. */
+  bm25?: number;
+  /** Present when `explain` is requested: exact/segment topic-key boost. */
+  keyBoost?: number;
+  /** Present when `explain` is requested: recency boost contribution. */
+  recencyFactor?: number;
+  /** Present only when the entity-link bonus applied. */
+  entityBoost?: number;
+  /** Present when `asOf` was requested: canonical as-of value. */
+  asOf?: string;
 }
 
 export interface DedupEntry {
@@ -443,6 +489,9 @@ export interface SessionBriefOptions {
   /** Show global preferences shadowed by a project entry, marked as shadowed. */
   includeShadowed?: boolean | null;
   include_shadowed?: boolean | null;
+  /** Reconstruct the brief as it was at this date/instant. */
+  asOf?: string | Date | number | null;
+  as_of?: string | Date | number | null;
 }
 
 export interface SessionBriefRequest extends SessionBriefOptions {
@@ -498,6 +547,8 @@ export interface SessionBriefContent {
   notes: string[];
   budgetChars: SessionBriefBudget;
   detail: SessionBriefDetail;
+  /** Canonical as-of value when the brief reconstructs an earlier state. */
+  asOf?: string;
 }
 
 export interface SessionBriefCodeGraph {
@@ -735,6 +786,7 @@ interface SearchFilter {
   category: string | null;
   activeOnly: boolean;
   projectId: string | null;
+  asOf: ResolvedAsOf | null;
 }
 
 /** Storage failures that must never be swallowed by a fallback tier. */
@@ -798,17 +850,6 @@ function resolveObservationScope(
   if (value === undefined || value === null) return "project";
   if (value === "project" || value === "global" || value === "all") return value;
   throw new Error(`Invalid scope "${value}"; expected "project", "global" or "all"`);
-}
-
-/** Parse SQLite's `YYYY-MM-DD HH:MM:SS` and ISO timestamps into epoch millis. */
-function timestampMillis(value: string | null | undefined): number {
-  if (!value) return 0;
-  const text = String(value).trim();
-  if (!text) return 0;
-  const withT = text.includes("T") ? text : text.replace(" ", "T");
-  const withZone = /[zZ]|[+-]\d{2}:?\d{2}$/.test(withT) ? withT : `${withT}Z`;
-  const parsed = Date.parse(withZone);
-  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 /** Newest first, with a stable id tie-break. */
@@ -1104,6 +1145,16 @@ function sameTagSet(
 
 interface ObservationRowWithId extends Observation {
   row_id: number;
+}
+
+interface SearchRow extends Observation {
+  rank: number;
+  successor_created_at?: string | null;
+}
+
+interface GlobalObservationRow extends Observation {
+  rank: number;
+  successor_created_at?: string | null;
 }
 
 interface HandoffRow {
@@ -1454,6 +1505,9 @@ function buildSessionBriefMarkdown(content: SessionBriefContent): string {
   if (content.project.id) {
     lines.push(`- ID: \`${content.project.id}\``);
   }
+  if (content.asOf) {
+    lines.push(`- As of: ${content.asOf}`);
+  }
   if (content.project.gitRemote) {
     lines.push(`- Git remote: ${content.project.gitRemote}`);
   }
@@ -1772,11 +1826,14 @@ function assembleSessionBrief(
   notes: string[],
   expandGraph: boolean = true,
   detail: SessionBriefDetail = "summary",
-  includeShadowed: boolean = false
+  includeShadowed: boolean = false,
+  asOf: ResolvedAsOf | null = null
 ): SessionBrief {
   // "all" lifts every cap, not just the character budget: a caller asking for
   // the complete brief must not silently lose the tail of each section either.
   const unbounded = budgetChars === SESSION_BRIEF_ALL_BUDGET;
+  const asOfMs = asOf?.ms ?? null;
+  const asOfSeconds = asOf?.seconds ?? null;
   let counts: SessionBriefCounts = {
     observations: 0,
     entities: 0,
@@ -1789,22 +1846,43 @@ function assembleSessionBrief(
   const related: SymbolNeighbor[] = [];
 
   if (projectId) {
-    const countObservations = db
-      .prepare<[string], { count: number }>(
-        "SELECT COUNT(*) as count FROM observations WHERE project_id = ?"
-      )
-      .get(projectId)?.count;
+    let countObservations: number | undefined;
+    let countLinks: number | undefined;
+    if (asOf && asOfSeconds !== null) {
+      const observationExists = asOfExistsClause("", asOfSeconds);
+      countObservations = db
+        .prepare<Array<string | number>, { count: number }>(
+          `SELECT COUNT(*) as count FROM observations
+           WHERE project_id = ? AND ${observationExists.clause}`
+        )
+        .get(projectId, ...observationExists.params)?.count;
+      const linkExists = asOfExistsClause("o", asOfSeconds);
+      countLinks = db
+        .prepare<Array<string | number>, { count: number }>(
+          `SELECT COUNT(*) as count
+           FROM observation_entities oe
+           JOIN observations o ON o.id = oe.observation_id
+           WHERE o.project_id = ? AND ${linkExists.clause}`
+        )
+        .get(projectId, ...linkExists.params)?.count;
+    } else {
+      countObservations = db
+        .prepare<[string], { count: number }>(
+          "SELECT COUNT(*) as count FROM observations WHERE project_id = ?"
+        )
+        .get(projectId)?.count;
+      countLinks = db
+        .prepare<[string], { count: number }>(
+          `SELECT COUNT(*) as count
+           FROM observation_entities oe
+           JOIN observations o ON o.id = oe.observation_id
+           WHERE o.project_id = ?`
+        )
+        .get(projectId)?.count;
+    }
     const countEntities = db
       .prepare<[string], { count: number }>(
         "SELECT COUNT(*) as count FROM entities WHERE project_id = ?"
-      )
-      .get(projectId)?.count;
-    const countLinks = db
-      .prepare<[string], { count: number }>(
-        `SELECT COUNT(*) as count
-         FROM observation_entities oe
-         JOIN observations o ON o.id = oe.observation_id
-         WHERE o.project_id = ?`
       )
       .get(projectId)?.count;
 
@@ -1815,15 +1893,30 @@ function assembleSessionBrief(
     };
 
     const briefSupersedes = observationColumnOrNull(db, "supersedes");
-    const decisions = db
-      .prepare<[string], Observation>(
-        `SELECT id, project_id, category, title, content, topic_key, status,
-                superseded_by, ${briefSupersedes}, created_at, updated_at
-         FROM observations
-         WHERE project_id = ? AND category = 'decision' AND status = 'active'
-         ORDER BY topic_key ASC, updated_at DESC, created_at DESC, rowid DESC`
-      )
-      .all(projectId);
+    let decisions: Observation[];
+    if (asOf && asOfSeconds !== null) {
+      const temporal = asOfActiveClause("", asOfSeconds);
+      decisions = db
+        .prepare<Array<string | number>, Observation>(
+          `SELECT id, project_id, category, title, content, topic_key, status,
+                  superseded_by, ${briefSupersedes}, created_at, updated_at
+           FROM observations
+           WHERE project_id = ? AND category = 'decision' AND ${temporal.clause}
+           ORDER BY topic_key ASC, updated_at DESC, created_at DESC, rowid DESC`
+        )
+        .all(projectId, ...temporal.params)
+        .map((row) => ({ ...row, status: "active", superseded_by: null }));
+    } else {
+      decisions = db
+        .prepare<[string], Observation>(
+          `SELECT id, project_id, category, title, content, topic_key, status,
+                  superseded_by, ${briefSupersedes}, created_at, updated_at
+           FROM observations
+           WHERE project_id = ? AND category = 'decision' AND status = 'active'
+           ORDER BY topic_key ASC, updated_at DESC, created_at DESC, rowid DESC`
+        )
+        .all(projectId);
+    }
 
     const keyedMap = new Map<string, Observation[]>();
     for (const decision of decisions) {
@@ -1846,26 +1939,83 @@ function assembleSessionBrief(
       }));
 
     const listedDecisionIds = decisions.map((decision) => decision.id);
-    const activityParams: string[] = [projectId];
-    let exclusion = "";
-    if (listedDecisionIds.length > 0) {
-      exclusion = ` AND id NOT IN (${listedDecisionIds.map(() => "?").join(",")})`;
-      activityParams.push(...listedDecisionIds);
+    if (asOf && asOfMs !== null && asOfSeconds !== null) {
+      const temporal = asOfExistsClause("", asOfSeconds);
+      const activityParams: Array<string | number> = [
+        projectId,
+        ...temporal.params,
+      ];
+      let exclusion = "";
+      if (listedDecisionIds.length > 0) {
+        exclusion = ` AND id NOT IN (${listedDecisionIds.map(() => "?").join(",")})`;
+        activityParams.push(...listedDecisionIds);
+      }
+      const rawActivity = db
+        .prepare<
+          Array<string | number>,
+          Observation & { successor_created_at?: string | null; row_id?: number }
+        >(
+          `SELECT id, project_id, category, title, content, topic_key, status,
+                  superseded_by, ${briefSupersedes}, created_at, updated_at,
+                  ${successorCreatedAtExpr("")}, rowid AS row_id
+           FROM observations
+           WHERE project_id = ? AND ${temporal.clause}${exclusion}
+           ORDER BY updated_at DESC, created_at DESC, rowid DESC`
+        )
+        .all(...activityParams);
+      const temporalActivity = rawActivity.map((raw) => {
+        const { successor_created_at: _successor, row_id, ...rest } = raw;
+        const temporalStatus = temporalStatusAt(raw, asOfMs);
+        const observation: Observation = {
+          ...rest,
+          status: temporalStatus.status,
+          superseded_by: temporalStatus.superseded_by,
+        };
+        const updatedMs = timestampMillis(observation.updated_at);
+        const effectiveUpdated =
+          updatedMs > asOfMs
+            ? timestampMillis(observation.created_at)
+            : updatedMs;
+        return { observation, effectiveUpdated, rowId: row_id ?? 0 };
+      });
+      temporalActivity.sort((left, right) => {
+        if (right.effectiveUpdated !== left.effectiveUpdated) {
+          return right.effectiveUpdated - left.effectiveUpdated;
+        }
+        const createdDelta =
+          timestampMillis(right.observation.created_at) -
+          timestampMillis(left.observation.created_at);
+        if (createdDelta !== 0) return createdDelta;
+        return right.rowId - left.rowId;
+      });
+      recentActivity = temporalActivity
+        .slice(
+          0,
+          unbounded ? temporalActivity.length : SESSION_BRIEF_RECENT_ACTIVITY_LIMIT
+        )
+        .map((entry) => entry.observation);
+    } else {
+      const activityParams: string[] = [projectId];
+      let exclusion = "";
+      if (listedDecisionIds.length > 0) {
+        exclusion = ` AND id NOT IN (${listedDecisionIds.map(() => "?").join(",")})`;
+        activityParams.push(...listedDecisionIds);
+      }
+      let activityLimit = "";
+      if (!unbounded) {
+        activityLimit = " LIMIT ?";
+        activityParams.push(String(SESSION_BRIEF_RECENT_ACTIVITY_LIMIT));
+      }
+      recentActivity = db
+        .prepare<string[], Observation>(
+          `SELECT id, project_id, category, title, content, topic_key, status,
+                  superseded_by, ${briefSupersedes}, created_at, updated_at
+           FROM observations
+           WHERE project_id = ?${exclusion}
+           ORDER BY updated_at DESC, created_at DESC, rowid DESC${activityLimit}`
+        )
+        .all(...activityParams);
     }
-    let activityLimit = "";
-    if (!unbounded) {
-      activityLimit = " LIMIT ?";
-      activityParams.push(String(SESSION_BRIEF_RECENT_ACTIVITY_LIMIT));
-    }
-    recentActivity = db
-      .prepare<string[], Observation>(
-        `SELECT id, project_id, category, title, content, topic_key, status,
-                superseded_by, ${briefSupersedes}, created_at, updated_at
-         FROM observations
-         WHERE project_id = ?${exclusion}
-         ORDER BY updated_at DESC, created_at DESC, rowid DESC${activityLimit}`
-      )
-      .all(...activityParams);
 
     if (selectedPaths.length > 0) {
       const indexed = db
@@ -1975,16 +2125,45 @@ function assembleSessionBrief(
     const globalDb = getReadOnlyDatabase(globalMemoryDbPath());
     try {
       const globalSupersedes = observationColumnOrNull(globalDb, "supersedes");
-      globalObservations = globalDb
-        .prepare<[], Observation>(
-          `SELECT id, project_id, category, title, content, topic_key, status,
-                  superseded_by, ${globalSupersedes}, scope, agent, session_id, tags, files,
-                  created_at, updated_at
-           FROM observations
-           WHERE scope = 'global' AND status = 'active'
-           ORDER BY updated_at DESC, created_at DESC, rowid DESC${unbounded ? "" : " LIMIT 64"}`
-        )
-        .all();
+      if (asOf && asOfMs !== null && asOfSeconds !== null) {
+        const temporal = asOfActiveClause("o", asOfSeconds);
+        const params: number[] = [...temporal.params];
+        const limitSql = unbounded ? "" : " LIMIT 64";
+        const rawGlobals = globalDb
+          .prepare<
+            number[],
+            Observation & { successor_created_at?: string | null }
+          >(
+            `SELECT o.id, o.project_id, o.category, o.title, o.content, o.topic_key,
+                    o.status, o.superseded_by, ${globalSupersedes}, o.scope, o.agent,
+                    o.session_id, o.tags, o.files, o.created_at, o.updated_at,
+                    ${successorCreatedAtExpr("o")}
+             FROM observations o
+             WHERE o.scope = 'global' AND ${temporal.clause}
+             ORDER BY o.updated_at DESC, o.created_at DESC, o.rowid DESC${limitSql}`
+          )
+          .all(...params);
+        globalObservations = rawGlobals.map((raw) => {
+          const { successor_created_at: _successor, ...rest } = raw;
+          const temporalStatus = temporalStatusAt(raw, asOfMs);
+          return {
+            ...rest,
+            status: temporalStatus.status,
+            superseded_by: temporalStatus.superseded_by,
+          };
+        });
+      } else {
+        globalObservations = globalDb
+          .prepare<[], Observation>(
+            `SELECT id, project_id, category, title, content, topic_key, status,
+                    superseded_by, ${globalSupersedes}, scope, agent, session_id, tags, files,
+                    created_at, updated_at
+             FROM observations
+             WHERE scope = 'global' AND status = 'active'
+             ORDER BY updated_at DESC, created_at DESC, rowid DESC${unbounded ? "" : " LIMIT 64"}`
+          )
+          .all();
+      }
     } finally {
       globalDb.close();
     }
@@ -1995,15 +2174,28 @@ function assembleSessionBrief(
   let projectShadowRows: ScopeShadowable[] = [];
   if (projectId) {
     try {
-      projectShadowRows = db
-        .prepare<[string], ScopeShadowable>(
-          `SELECT id, category, topic_key, status, scope
-           FROM observations
-           WHERE project_id = ? AND status = 'active' AND scope = 'project'
-             AND topic_key IS NOT NULL
-           ORDER BY updated_at DESC, created_at DESC, rowid DESC`
-        )
-        .all(projectId);
+      if (asOf && asOfSeconds !== null) {
+        const temporal = asOfActiveClause("", asOfSeconds);
+        projectShadowRows = db
+          .prepare<Array<string | number>, ScopeShadowable>(
+            `SELECT id, category, topic_key, 'active' AS status, scope
+             FROM observations
+             WHERE project_id = ? AND scope = 'project'
+               AND topic_key IS NOT NULL AND ${temporal.clause}
+             ORDER BY updated_at DESC, created_at DESC, rowid DESC`
+          )
+          .all(projectId, ...temporal.params);
+      } else {
+        projectShadowRows = db
+          .prepare<[string], ScopeShadowable>(
+            `SELECT id, category, topic_key, status, scope
+             FROM observations
+             WHERE project_id = ? AND status = 'active' AND scope = 'project'
+               AND topic_key IS NOT NULL
+             ORDER BY updated_at DESC, created_at DESC, rowid DESC`
+          )
+          .all(projectId);
+      }
     } catch {
       projectShadowRows = [];
     }
@@ -2066,6 +2258,7 @@ function assembleSessionBrief(
     notes,
     budgetChars,
     detail,
+    ...(asOf ? { asOf: asOf.asOf } : {}),
   };
   const rendered = renderSessionBriefWithStatus(content);
   return {
@@ -2080,7 +2273,8 @@ function buildUnavailableSessionBrief(
   selectedPaths: string[],
   budgetChars: SessionBriefBudget,
   cause: unknown,
-  projectRow?: Project
+  projectRow?: Project,
+  asOf?: string | null
 ): SessionBrief {
   const project = projectRow
     ? sessionBriefProjectFromRow(projectRow)
@@ -2103,6 +2297,7 @@ function buildUnavailableSessionBrief(
     notes,
     budgetChars,
     detail: "summary",
+    ...(asOf ? { asOf } : {}),
   };
   const rendered = renderSessionBriefWithStatus(content);
   return {
@@ -2129,6 +2324,14 @@ export function readSessionBrief(
   const budgetChars = resolveSessionBriefBudget(request.budgetChars);
   const selectedPaths = resolveSessionBriefPaths(request.paths, rootPath);
   const expandGraph = request.expandGraph !== false;
+  const asOfRaw =
+    request.asOf !== undefined ? request.asOf : request.as_of;
+  // Invalid as-of values are usage errors, not a missing database: surface
+  // them instead of folding them into the fail-open empty brief.
+  const asOf =
+    asOfRaw !== undefined && asOfRaw !== null
+      ? resolveAsOf(asOfRaw, "asOf")
+      : null;
 
   if (request.db) {
     try {
@@ -2145,14 +2348,17 @@ export function readSessionBrief(
         [],
         expandGraph,
         resolveSessionBriefDetail(request.detail, budgetChars),
-        request.includeShadowed === true || request.include_shadowed === true
+        request.includeShadowed === true || request.include_shadowed === true,
+        asOf
       );
     } catch (err) {
       return buildUnavailableSessionBrief(
         rootPath,
         selectedPaths,
         budgetChars,
-        err
+        err,
+        undefined,
+        asOf?.asOf
       );
     }
   }
@@ -2165,7 +2371,9 @@ export function readSessionBrief(
       rootPath,
       selectedPaths,
       budgetChars,
-      err
+      err,
+      undefined,
+      asOf?.asOf
     );
   }
 
@@ -2183,14 +2391,17 @@ export function readSessionBrief(
       [],
       expandGraph,
       resolveSessionBriefDetail(request.detail, budgetChars),
-      request.includeShadowed === true || request.include_shadowed === true
+      request.includeShadowed === true || request.include_shadowed === true,
+      asOf
     );
   } catch (err) {
     return buildUnavailableSessionBrief(
       rootPath,
       selectedPaths,
       budgetChars,
-      err
+      err,
+      undefined,
+      asOf?.asOf
     );
   } finally {
     if (db.open) {
@@ -2275,45 +2486,73 @@ export class MemoryService implements IMemoryService {
    * Reads the cross-project store read-only. A missing or corrupt file simply
    * yields no global memories: it must never make a project brief fail.
    */
-  private readGlobalObservations(limit: number, query?: string, category?: string | null): Observation[] {
+  private readGlobalObservations(
+    limit: number,
+    query?: string,
+    category?: string | null,
+    options?: { asOf?: ResolvedAsOf | null }
+  ): GlobalObservationRow[] {
     let db: Database.Database | null = null;
     try {
       db = getReadOnlyDatabase(globalMemoryDbPath(this._env));
     } catch {
       return [];
     }
+    const asOf = options?.asOf ?? null;
     try {
-      const conditions: string[] = ["o.status = 'active'", "o.scope = 'global'"];
+      const conditions: string[] = ["o.scope = 'global'"];
       const params: Array<string | number> = [];
+      if (asOf) {
+        const temporal = asOfActiveClause("o", asOf.seconds);
+        conditions.push(temporal.clause);
+        params.push(...temporal.params);
+      } else {
+        conditions.push("o.status = 'active'");
+      }
       if (category) {
         conditions.push("o.category = ?");
         params.push(category);
       }
       const supersedesColumn = observationColumnOrNull(db, "supersedes");
+      const successorColumn = asOf ? `, ${successorCreatedAtExpr("o")}` : "";
       let sql: string;
       if (query) {
         const sanitized = sanitizeFtsQuery(query);
         if (!sanitized) return [];
         sql = `SELECT o.id, o.project_id, o.category, o.title, o.content, o.topic_key,
                       o.status, o.superseded_by, ${supersedesColumn}, o.scope, o.agent,
-                      o.session_id, o.tags, o.files, o.created_at, o.updated_at
+                      o.session_id, o.tags, o.files, o.created_at, o.updated_at${successorColumn},
+                      bm25(observations_fts) AS rank
                FROM observations_fts
                JOIN observations o ON o.rowid = observations_fts.rowid
                WHERE observations_fts MATCH ? AND ${conditions.join(" AND ")}
-               ORDER BY bm25(observations_fts) ASC
+               ORDER BY rank ASC
                LIMIT ?`;
         params.unshift(sanitized);
       } else {
         sql = `SELECT o.id, o.project_id, o.category, o.title, o.content, o.topic_key,
                       o.status, o.superseded_by, ${supersedesColumn}, o.scope, o.agent,
-                      o.session_id, o.tags, o.files, o.created_at, o.updated_at
+                      o.session_id, o.tags, o.files, o.created_at, o.updated_at${successorColumn},
+                      0 AS rank
                FROM observations o
                WHERE ${conditions.join(" AND ")}
                ORDER BY o.updated_at DESC, o.created_at DESC, o.rowid DESC
                LIMIT ?`;
       }
       params.push(limit);
-      return db.prepare<Array<string | number>, Observation>(sql).all(...params);
+      const rows = db
+        .prepare<Array<string | number>, GlobalObservationRow>(sql)
+        .all(...params);
+      return rows.map((row) => {
+        const { successor_created_at, ...rest } = row;
+        if (!asOf) return rest;
+        const temporal = temporalStatusAt(row, asOf.ms);
+        return {
+          ...rest,
+          status: temporal.status,
+          superseded_by: temporal.superseded_by,
+        };
+      });
     } catch {
       return [];
     } finally {
@@ -3033,82 +3272,175 @@ export class MemoryService implements IMemoryService {
       return [];
     }
 
+    const asOfRaw = options.asOf !== undefined ? options.asOf : options.as_of;
+    const asOf =
+      asOfRaw !== undefined && asOfRaw !== null
+        ? resolveAsOf(asOfRaw, "asOf")
+        : null;
     const strictMatch = options.match === "all";
+    const includeSuperseded =
+      options.includeSuperseded === true ||
+      options.include_superseded === true;
     const includeShadowed =
       options.includeShadowed === true || options.include_shadowed === true;
     const includeGlobal =
       includeShadowed ||
       options.includeGlobal === true ||
       options.include_global === true;
-    const filter = this.searchFilter(options);
+    const filter = this.searchFilter(options, asOf);
     const parsedLimit =
       typeof options?.limit === "number" && Number.isFinite(options.limit)
         ? options.limit
         : 10;
     const limit = Math.min(Math.max(1, parsedLimit), 500);
+    const candidateLimit = Math.min(500, Math.max(limit, 50));
 
-    const exact = this.runFtsQuery(plan.exact, filter, limit);
+    const halfLifeDays = resolveRecencyHalfLifeDays(
+      options.recencyHalfLifeDays ?? options.recency_half_life_days
+    );
+    const nowMs = resolveNow(options.now, Date.now(), "now");
+    // T in the future has the same knowledge state as now; clamping the
+    // recency clock makes its ranking identical to "now" too.
+    const recencyNowMs = asOf ? Math.min(asOf.ms, nowMs) : nowMs;
+    const explain = options.explain === true;
+
+    const exact = this.runFtsQuery(plan.exact, filter, candidateLimit);
     let rows = exact.rows;
     if (
       !strictMatch &&
       !exact.failed &&
       (rows.length === 0 || (plan.multiTerm && rows.length < limit))
     ) {
-      const broad = this.runFtsQuery(plan.broad, filter, limit);
+      const broad = this.runFtsQuery(plan.broad, filter, candidateLimit);
       if (!broad.failed) rows = mergeSearchRows(rows, broad.rows);
     }
     if (!strictMatch && rows.length === 0 && !exact.failed) {
-      const substring = this.runSubstringQuery(plan.terms, filter, limit);
+      const substring = this.runSubstringQuery(
+        plan.terms,
+        filter,
+        candidateLimit
+      );
       if (!substring.failed) rows = substring.rows;
     }
     rows = collapseDuplicateRows(rows);
-    rows = this.applyEntityBoost(rows, filter.projectId, plan.terms);
-    rows = rows.slice(0, limit);
+    const boosted = this.entityBoostedIds(
+      rows.map((row) => row.id),
+      filter.projectId,
+      plan.terms
+    );
 
-    const obsIds = rows.map((r) => r.id);
-    const entityMap = this._fetchEntitiesForObservations(obsIds);
-    const results: SearchResult[] = rows.map((r) => ({
-      id: r.id,
-      project_id: r.project_id,
-      category: r.category,
-      title: r.title,
-      content: r.content,
-      topic_key: r.topic_key,
-      status: r.status,
-      superseded_by: r.superseded_by,
-      supersedes: r.supersedes ?? null,
-      created_at: r.created_at,
-      updated_at: r.updated_at,
-      rank: r.rank,
-      entities: entityMap.get(r.id) ?? [],
-    }));
+    interface Candidate extends RankingCandidate {
+      observation: Observation;
+      entityBoosted: boolean;
+      shadowed?: boolean;
+      shadowedBy?: string | null;
+    }
+
+    const projectObservation = (row: SearchRow): Observation => {
+      const { successor_created_at: _successor, ...rest } = row;
+      if (!asOf) return rest;
+      if (includeSuperseded) {
+        const temporal = temporalStatusAt(row, asOf.ms);
+        return { ...rest, status: temporal.status, superseded_by: temporal.superseded_by };
+      }
+      return { ...rest, status: "active", superseded_by: null };
+    };
+
+    const candidates: Candidate[] = rows.map((row) => {
+      const observation = projectObservation(row);
+      const updatedForRecency = asOf
+        ? timestampMillis(row.updated_at) > asOf.ms
+          ? row.created_at
+          : row.updated_at
+        : row.updated_at;
+      return {
+        id: observation.id,
+        rank: row.rank,
+        topic_key: observation.topic_key,
+        updated_at: updatedForRecency,
+        created_at: observation.created_at,
+        entityBoosted: boosted.has(observation.id),
+        observation,
+      };
+    });
+    const seen = new Set(candidates.map((candidate) => candidate.id));
 
     if (includeGlobal) {
-      const seen = new Set(results.map((result) => result.id));
       const resolvedGlobals = applyScopePrecedence(
         this.readGlobalObservations(
-          Math.min(limit, 10),
+          Math.min(candidateLimit, 50),
           options.query,
-          options.category ?? null
+          options.category ?? null,
+          { asOf }
         ),
-        this.projectShadowIndex(filter.projectId),
+        this.projectShadowIndex(filter.projectId, asOf),
         { includeShadowed }
       );
+      let globalFallbackRank = 1_000 + candidates.length;
       for (const observation of resolvedGlobals) {
         if (seen.has(observation.id)) continue;
-        results.push({
-          ...observation,
-          rank: 1_000 + results.length,
-          entities: [],
+        seen.add(observation.id);
+        const { successor_created_at: _successor, rank: globalRank, ...base } =
+          observation as GlobalObservationRow;
+        const updatedForRecency = asOf
+          ? timestampMillis(base.updated_at) > asOf.ms
+            ? base.created_at
+            : base.updated_at
+          : base.updated_at;
+        candidates.push({
+          id: base.id,
+          rank:
+            typeof globalRank === "number" && Number.isFinite(globalRank)
+              ? globalRank
+              : globalFallbackRank++,
+          topic_key: base.topic_key,
+          updated_at: updatedForRecency,
+          created_at: base.created_at,
+          entityBoosted: false,
+          observation: base,
+          shadowed: observation.shadowed,
+          shadowedBy: observation.shadowedBy,
         });
       }
     }
+
+    const ranked = rankSearchCandidates(candidates, {
+      query: options.query,
+      nowMs: recencyNowMs,
+      recencyHalfLifeDays: halfLifeDays,
+    });
+    const selected = ranked.slice(0, limit);
+    const obsIds = selected.map((item) => item.observation.id);
+    const entityMap = this._fetchEntitiesForObservations(obsIds);
+    const results: SearchResult[] = selected.map((item) => {
+      const result: SearchResult = {
+        ...item.observation,
+        rank: item.rank,
+        score: item.score,
+        entities: entityMap.get(item.observation.id) ?? [],
+      };
+      if (item.shadowed) {
+        result.shadowed = true;
+        if (item.shadowedBy) result.shadowedBy = item.shadowedBy;
+      }
+      if (explain) {
+        result.bm25 = item.bm25;
+        result.keyBoost = item.keyBoost;
+        result.recencyFactor = item.recencyFactor;
+        if (item.entityBoost > 0) result.entityBoost = item.entityBoost;
+      }
+      if (asOf) result.asOf = asOf.asOf;
+      return result;
+    });
 
     return results;
   }
 
   /** Resolve the SQL filters shared by every search tier. */
-  private searchFilter(options: SearchOptions): SearchFilter {
+  private searchFilter(
+    options: SearchOptions,
+    asOf: ResolvedAsOf | null = null
+  ): SearchFilter {
     const explicitProjectId =
       options?.projectId !== undefined ? options.projectId : options?.project_id;
     const targetProjectId =
@@ -3121,6 +3453,7 @@ export class MemoryService implements IMemoryService {
       category: options?.category ?? null,
       activeOnly: !options?.includeSuperseded && !options?.include_superseded,
       projectId: targetProjectId ?? null,
+      asOf,
     };
   }
 
@@ -3133,7 +3466,7 @@ export class MemoryService implements IMemoryService {
     filter: SearchFilter,
     limit: number,
     table: "observations_fts" | "observations_trigram" = "observations_fts"
-  ): { rows: Array<Observation & { rank: number }>; failed: boolean } {
+  ): { rows: SearchRow[]; failed: boolean } {
     const conditions: string[] = [`${table} MATCH ?`];
     const params: (string | number)[] = [fts];
 
@@ -3141,7 +3474,13 @@ export class MemoryService implements IMemoryService {
       conditions.push("o.category = ?");
       params.push(filter.category);
     }
-    if (filter.activeOnly) {
+    if (filter.asOf) {
+      const temporal = filter.activeOnly
+        ? asOfActiveClause("o", filter.asOf.seconds)
+        : asOfExistsClause("o", filter.asOf.seconds);
+      conditions.push(temporal.clause);
+      params.push(...temporal.params);
+    } else if (filter.activeOnly) {
       conditions.push("o.status = 'active'");
     }
     if (filter.projectId) {
@@ -3164,6 +3503,7 @@ export class MemoryService implements IMemoryService {
         ${supersedesColumn},
         o.created_at,
         o.updated_at,
+        ${successorCreatedAtExpr("o")},
         bm25(${table}) AS rank
       FROM ${table}
       JOIN observations o ON o.rowid = ${table}.rowid
@@ -3174,7 +3514,7 @@ export class MemoryService implements IMemoryService {
 
     try {
       return {
-        rows: this._db.prepare<any[], Observation & { rank: number }>(sql).all(...params),
+        rows: this._db.prepare<any[], SearchRow>(sql).all(...params),
         failed: false,
       };
     } catch (err: unknown) {
@@ -3208,19 +3548,20 @@ export class MemoryService implements IMemoryService {
   }
 
   /**
-   * Promote observations linked to an entity named in the query, measured on
-   * already-indexed evidence: no name or path inference.
+   * Identifies observations linked to an entity named in the query, measured
+   * on already-indexed evidence: no name or path inference.
    */
-  private applyEntityBoost(
-    rows: Array<Observation & { rank: number }>,
+  private entityBoostedIds(
+    rowIds: string[],
     projectId: string | null,
     terms: string[]
-  ): Array<Observation & { rank: number }> {
-    if (rows.length === 0 || !projectId || terms.length === 0) return rows;
+  ): Set<string> {
+    if (rowIds.length === 0 || !projectId || terms.length === 0) {
+      return new Set();
+    }
     const patterns = terms
       .slice(0, 8)
       .map((term) => `%${term.toLocaleLowerCase()}%`);
-    let boosted: Set<string>;
     try {
       const where = patterns.map(() => "lower(e.identifier) LIKE ?").join(" OR ");
       const found = this._db
@@ -3231,18 +3572,10 @@ export class MemoryService implements IMemoryService {
            WHERE e.project_id = ? AND (${where})`
         )
         .all(projectId, ...patterns);
-      boosted = new Set(found.map((row) => row.observation_id));
+      return new Set(found.map((row) => row.observation_id));
     } catch {
-      return rows;
+      return new Set();
     }
-    if (boosted.size === 0) return rows;
-
-    const ENTITY_BOOST = 0.5;
-    const adjusted = rows.map((row) =>
-      boosted.has(row.id) ? { ...row, rank: row.rank - ENTITY_BOOST } : row
-    );
-    adjusted.sort((left, right) => left.rank - right.rank);
-    return adjusted;
   }
 
   /**
@@ -3343,7 +3676,15 @@ export class MemoryService implements IMemoryService {
       );
       for (const observation of resolvedGlobals) {
         if (seen.has(observation.id)) continue;
-        results.push({ ...observation, entities: [] });
+        const { rank: _rank, ...clean } = observation as GlobalObservationRow & {
+          shadowed?: boolean;
+          shadowedBy?: string | null;
+        };
+        results.push({
+          ...clean,
+          scope: clean.scope ?? "global",
+          entities: [],
+        });
       }
     }
 
@@ -3363,22 +3704,28 @@ export class MemoryService implements IMemoryService {
    * Indexes active project-scope entries by `(category, topicKey)` for scope
    * precedence. `projectId = null` (all-projects views) considers every project.
    */
-  private projectShadowIndex(projectId: string | null): Map<string, string> {
-    const conditions = [
-      "status = 'active'",
-      "scope = 'project'",
-      "topic_key IS NOT NULL",
-      "topic_key != ''",
-    ];
-    const params: string[] = [];
+  private projectShadowIndex(
+    projectId: string | null,
+    asOf: ResolvedAsOf | null = null
+  ): Map<string, string> {
+    const conditions = ["scope = 'project'", "topic_key IS NOT NULL", "topic_key != ''"];
+    const params: Array<string | number> = [];
+    if (asOf) {
+      const temporal = asOfActiveClause("", asOf.seconds);
+      conditions.unshift(temporal.clause);
+      params.push(...temporal.params);
+    } else {
+      conditions.unshift("status = 'active'");
+    }
     if (projectId) {
       conditions.push("project_id = ?");
       params.push(projectId);
     }
+    const statusSelect = asOf ? "'active' AS status" : "status";
     try {
       const rows = this._db
-        .prepare<string[], ScopeShadowable>(
-          `SELECT id, category, topic_key, status, scope
+        .prepare<Array<string | number>, ScopeShadowable>(
+          `SELECT id, category, topic_key, ${statusSelect}, scope
            FROM observations
            WHERE ${conditions.join(" AND ")}
            ORDER BY updated_at DESC, created_at DESC, rowid DESC`
@@ -3403,16 +3750,37 @@ export class MemoryService implements IMemoryService {
     const category = options.category ?? null;
     const key =
       typeof options.key === "string" ? options.key.trim() || null : null;
+    const asOfRaw = options.asOf !== undefined ? options.asOf : options.as_of;
+    const asOf =
+      asOfRaw !== undefined && asOfRaw !== null
+        ? resolveAsOf(asOfRaw, "asOf")
+        : null;
+    const shadowIndex = asOf
+      ? this.projectShadowIndex(this._currentProject.id, asOf)
+      : null;
     const collected: Array<{
       observation: Observation;
       entities: Entity[];
       scope: ObservationScope;
     }> = [];
 
+    const projectTemporal = asOf
+      ? includeSuperseded
+        ? asOfExistsClause("", asOf.seconds)
+        : asOfActiveClause("", asOf.seconds)
+      : null;
+    const projectSuccessor = asOf ? `, ${successorCreatedAtExpr("")}` : "";
+    const projectLimit = asOf ? "" : "LIMIT ?";
+
     if (scope === "project" || scope === "all") {
       const conditions = ["project_id = ?", "scope = 'project'"];
       const params: Array<string | number> = [this._currentProject.id];
-      if (!includeSuperseded) conditions.push("status = 'active'");
+      if (asOf && projectTemporal) {
+        conditions.push(projectTemporal.clause);
+        params.push(...projectTemporal.params);
+      } else if (!includeSuperseded) {
+        conditions.push("status = 'active'");
+      }
       if (category) {
         conditions.push("category = ?");
         params.push(category);
@@ -3421,26 +3789,42 @@ export class MemoryService implements IMemoryService {
         conditions.push("topic_key = ?");
         params.push(key);
       }
-      params.push(limit);
+      if (!asOf) params.push(limit);
       const projectSupersedes = observationColumnOrNull(this._db, "supersedes");
       const rows = this._db
-        .prepare<Array<string | number>, Observation>(
+        .prepare<Array<string | number>, Observation & { successor_created_at?: string | null }>(
           `SELECT id, project_id, category, title, content, topic_key, status,
                   superseded_by, ${projectSupersedes}, scope, agent, session_id, tags, files,
-                  created_at, updated_at
+                  created_at, updated_at${projectSuccessor}
            FROM observations
            WHERE ${conditions.join(" AND ")}
-           ORDER BY updated_at DESC, created_at DESC, rowid DESC
-           LIMIT ?`
+           ORDER BY updated_at DESC, created_at DESC, rowid DESC ${projectLimit}`
         )
         .all(...params);
       const entityMap = this._fetchEntitiesForObservations(
         rows.map((row) => row.id)
       );
-      for (const row of rows) {
+      for (const raw of rows) {
+        let observation: Observation;
+        if (asOf) {
+          const { successor_created_at: _successor, ...rest } = raw;
+          if (includeSuperseded) {
+            const temporal = temporalStatusAt(raw, asOf.ms);
+            observation = {
+              ...rest,
+              status: temporal.status,
+              superseded_by: temporal.superseded_by,
+            };
+          } else {
+            observation = { ...rest, status: "active", superseded_by: null };
+          }
+        } else {
+          const { successor_created_at: _successor, ...rest } = raw;
+          observation = rest;
+        }
         collected.push({
-          observation: row,
-          entities: entityMap.get(row.id) ?? [],
+          observation,
+          entities: entityMap.get(observation.id) ?? [],
           scope: "project",
         });
       }
@@ -3452,7 +3836,12 @@ export class MemoryService implements IMemoryService {
         try {
           const conditions = ["scope = 'global'"];
           const params: Array<string | number> = [];
-          if (!includeSuperseded) conditions.push("status = 'active'");
+          if (asOf && projectTemporal) {
+            conditions.push(projectTemporal.clause);
+            params.push(...projectTemporal.params);
+          } else if (!includeSuperseded) {
+            conditions.push("status = 'active'");
+          }
           if (category) {
             conditions.push("category = ?");
             params.push(category);
@@ -3461,21 +3850,46 @@ export class MemoryService implements IMemoryService {
             conditions.push("topic_key = ?");
             params.push(key);
           }
-          params.push(limit);
+          if (!asOf) params.push(limit);
           const globalSupersedes = observationColumnOrNull(globalDb, "supersedes");
           const rows = globalDb
-            .prepare<Array<string | number>, Observation>(
+            .prepare<Array<string | number>, Observation & { successor_created_at?: string | null }>(
               `SELECT id, project_id, category, title, content, topic_key, status,
                       superseded_by, ${globalSupersedes}, scope, agent, session_id, tags, files,
-                      created_at, updated_at
+                      created_at, updated_at${projectSuccessor}
                FROM observations
                WHERE ${conditions.join(" AND ")}
-               ORDER BY updated_at DESC, created_at DESC, rowid DESC
-               LIMIT ?`
+               ORDER BY updated_at DESC, created_at DESC, rowid DESC ${projectLimit}`
             )
             .all(...params);
-          for (const row of rows) {
-            collected.push({ observation: row, entities: [], scope: "global" });
+          const globalRows: Observation[] = [];
+          for (const raw of rows) {
+            let observation: Observation;
+            if (asOf) {
+              const { successor_created_at: _successor, ...rest } = raw;
+              if (includeSuperseded) {
+                const temporal = temporalStatusAt(raw, asOf.ms);
+                observation = {
+                  ...rest,
+                  status: temporal.status,
+                  superseded_by: temporal.superseded_by,
+                };
+              } else {
+                observation = { ...rest, status: "active", superseded_by: null };
+              }
+            } else {
+              const { successor_created_at: _successor, ...rest } = raw;
+              observation = rest;
+            }
+            globalRows.push(observation);
+          }
+          const resolvedGlobals = shadowIndex
+            ? applyScopePrecedence(globalRows, shadowIndex, {
+                includeShadowed: false,
+              })
+            : globalRows;
+          for (const observation of resolvedGlobals) {
+            collected.push({ observation, entities: [], scope: "global" });
           }
         } finally {
           globalDb.close();
@@ -3490,15 +3904,39 @@ export class MemoryService implements IMemoryService {
         seen.add(observation.id);
         return true;
       })
-      .sort((left, right) =>
-        compareObservationNewestFirst(left.observation, right.observation)
-      )
+      .sort((left, right) => {
+        if (!asOf) {
+          return compareObservationNewestFirst(
+            left.observation,
+            right.observation
+          );
+        }
+        const leftUpdated =
+          timestampMillis(left.observation.updated_at) > asOf.ms
+            ? timestampMillis(left.observation.created_at)
+            : timestampMillis(left.observation.updated_at);
+        const rightUpdated =
+          timestampMillis(right.observation.updated_at) > asOf.ms
+            ? timestampMillis(right.observation.created_at)
+            : timestampMillis(right.observation.updated_at);
+        if (rightUpdated !== leftUpdated) return rightUpdated - leftUpdated;
+        const createdDelta =
+          timestampMillis(right.observation.created_at) -
+          timestampMillis(left.observation.created_at);
+        if (createdDelta !== 0) return createdDelta;
+        return left.observation.id < right.observation.id
+          ? -1
+          : left.observation.id > right.observation.id
+            ? 1
+            : 0;
+      })
       .slice(0, limit)
       .map(({ observation, entities, scope: entryScope }) => ({
         ...observation,
         scope: observation.scope ?? entryScope,
         entities,
         is_current: observation.status === "active",
+        ...(asOf ? { asOf: asOf.asOf } : {}),
       }));
   }
 
@@ -3517,6 +3955,11 @@ export class MemoryService implements IMemoryService {
     }
     const scope = resolveObservationScope(options.scope);
     const category = options.category ?? null;
+    const asOfRaw = options.asOf !== undefined ? options.asOf : options.as_of;
+    const asOf =
+      asOfRaw !== undefined && asOfRaw !== null
+        ? resolveAsOf(asOfRaw, "asOf")
+        : null;
     const collected: Array<{
       observation: ObservationRowWithId;
       entities: Entity[];
@@ -3583,25 +4026,56 @@ export class MemoryService implements IMemoryService {
     // Rows written before the `supersedes` column existed only have the forward
     // link. Derive the backward link from it so history is complete either way.
     const predecessorBySuccessor = new Map<string, string>();
+    const successorCreatedAt = new Map<string, string>();
+    const byId = new Map(
+      sorted.map(({ observation }) => [observation.id, observation] as const)
+    );
     for (const { observation } of sorted) {
       if (observation.superseded_by) {
         predecessorBySuccessor.set(observation.superseded_by, observation.id);
+        const successor = byId.get(observation.superseded_by);
+        if (successor) successorCreatedAt.set(observation.id, successor.created_at);
+      }
+      if (observation.supersedes) {
+        successorCreatedAt.set(observation.supersedes, observation.created_at);
       }
     }
-    const entries: ObservationHistoryEntry[] = sorted.map(
-      ({ observation, entities, scope: entryScope }) => {
-        const { row_id: _rowId, ...rest } = observation;
-        return {
-          ...rest,
-          supersedes:
-            rest.supersedes ?? predecessorBySuccessor.get(rest.id) ?? null,
-          scope: rest.scope ?? entryScope,
-          entities,
-          is_current: rest.status === "active",
-        };
+    const entries: ObservationHistoryEntry[] = [];
+    for (const { observation, entities, scope: entryScope } of sorted) {
+      if (asOf && !observationExistsAt(observation, asOf.ms)) continue;
+      const { row_id: _rowId, ...rest } = observation;
+      let status = rest.status;
+      let supersededBy = rest.superseded_by;
+      if (asOf) {
+        const temporal = temporalStatusAt(
+          {
+            ...rest,
+            successor_created_at:
+              successorCreatedAt.get(rest.id) ?? null,
+          },
+          asOf.ms
+        );
+        status = temporal.status;
+        supersededBy = temporal.superseded_by;
       }
-    );
-    return { key: trimmed, category: category ?? null, entries };
+      entries.push({
+        ...rest,
+        status,
+        superseded_by: supersededBy,
+        supersedes:
+          rest.supersedes ?? predecessorBySuccessor.get(rest.id) ?? null,
+        scope: rest.scope ?? entryScope,
+        entities,
+        is_current: status === "active",
+        ...(asOf ? { asOf: asOf.asOf } : {}),
+      });
+    }
+    return {
+      key: trimmed,
+      category: category ?? null,
+      entries,
+      ...(asOf ? { asOf: asOf.asOf } : {}),
+    };
   }
 
   private resolveChainScope(value: ChainScope | null | undefined): ChainScope {
@@ -4474,6 +4948,11 @@ export class MemoryService implements IMemoryService {
       this._currentProject.root_path
     );
     const expandGraph = options?.expandGraph !== false;
+    const asOfRaw = options?.asOf !== undefined ? options.asOf : options?.as_of;
+    const asOf =
+      asOfRaw !== undefined && asOfRaw !== null
+        ? resolveAsOf(asOfRaw, "asOf")
+        : null;
     try {
       return assembleSessionBrief(
         this._db,
@@ -4484,7 +4963,8 @@ export class MemoryService implements IMemoryService {
         [],
         expandGraph,
         resolveSessionBriefDetail(options?.detail, budgetChars),
-        options?.includeShadowed === true || options?.include_shadowed === true
+        options?.includeShadowed === true || options?.include_shadowed === true,
+        asOf
       );
     } catch (err) {
       return buildUnavailableSessionBrief(
@@ -4492,7 +4972,8 @@ export class MemoryService implements IMemoryService {
         selectedPaths,
         budgetChars,
         err,
-        this._currentProject
+        this._currentProject,
+        asOf?.asOf
       );
     }
   }

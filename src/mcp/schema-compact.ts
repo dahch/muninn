@@ -97,6 +97,9 @@ const ADVERTISED_FIELDS: Record<string, string[]> = {
     "includeSuperseded",
     "includeShadowed",
     "detail",
+    "asOf",
+    "explain",
+    "recencyHalfLifeDays",
   ],
   muninn_context: [
     "limit",
@@ -113,6 +116,7 @@ const ADVERTISED_FIELDS: Record<string, string[]> = {
     "expandGraph",
     "detail",
     "includeShadowed",
+    "asOf",
   ],
 };
 

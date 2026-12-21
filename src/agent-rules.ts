@@ -47,6 +47,11 @@ export const MUNINN_RULES_BULLETS: readonly string[] = [
     "  For humans use `muninn memory history <key>`, `muninn memory diff <key>` / `revert`, `muninn timeline`, or the TUI.",
   ].join("\n"),
   [
+    "- **Ask what we believed at a date.** Use `--as-of <YYYY-MM-DD|ISO>` on `muninn memory search|brief|list`",
+    "  or `asOf` on `muninn_search`/`muninn_bootstrap` to reconstruct the active knowledge state at that time",
+    "  (scope precedence included); add `--explain` or `explain: true` to see the ranking components.",
+  ].join("\n"),
+  [
     "- **Hand off before finishing.** Call `muninn_handoff` with the goal, current state, next steps and open",
     "  questions. This is required: it lets a later session start without re-reading the project. Use action",
     "  `list` or `search` to recover earlier handoffs after one is superseded or closed.",

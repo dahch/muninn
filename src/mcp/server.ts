@@ -251,6 +251,36 @@ export const MuninnSearchSchema = z.object({
     .enum(["smart", "all"])
     .nullish()
     .describe("smart adds prefix and substring fallbacks; all is strict"),
+  asOf: z
+    .string()
+    .trim()
+    .min(1, "asOf cannot be empty")
+    .max(64, "asOf cannot exceed 64 characters")
+    .nullish()
+    .describe(
+      "Reconstruct active memory as of this YYYY-MM-DD or ISO 8601 timestamp"
+    ),
+  as_of: z
+    .string()
+    .trim()
+    .min(1, "asOf cannot be empty")
+    .max(64, "asOf cannot exceed 64 characters")
+    .nullish()
+    .describe("Reconstruct active memory as of a date (snake_case)"),
+  recencyHalfLifeDays: z
+    .number()
+    .positive("recencyHalfLifeDays must be positive")
+    .nullish()
+    .describe("Recency half-life in days for ranking (default 90)"),
+  recency_half_life_days: z
+    .number()
+    .positive("recencyHalfLifeDays must be positive")
+    .nullish()
+    .describe("Recency half-life in days for ranking (snake_case)"),
+  explain: z
+    .boolean()
+    .nullish()
+    .describe("Include bm25, keyBoost and recencyFactor per result"),
 });
 
 export type MuninnSearchInput = z.infer<typeof MuninnSearchSchema>;
@@ -486,6 +516,22 @@ export const MuninnBootstrapSchema = z.object({
     .describe(
       "Whether to include global preferences shadowed by a project entry, marked as shadowed (default false, snake_case)"
     ),
+  asOf: z
+    .string()
+    .trim()
+    .min(1, "asOf cannot be empty")
+    .max(64, "asOf cannot exceed 64 characters")
+    .nullish()
+    .describe(
+      "Reconstruct the brief as of this YYYY-MM-DD or ISO 8601 timestamp"
+    ),
+  as_of: z
+    .string()
+    .trim()
+    .min(1, "asOf cannot be empty")
+    .max(64, "asOf cannot exceed 64 characters")
+    .nullish()
+    .describe("Reconstruct the brief as of a date (snake_case)"),
 });
 
 export type MuninnBootstrapInput = z.infer<typeof MuninnBootstrapSchema>;
@@ -937,6 +983,7 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
         expandGraph: input.expandGraph ?? input.expand_graph,
         detail: input.detail ?? undefined,
         includeShadowed: input.includeShadowed ?? input.include_shadowed ?? undefined,
+        asOf: input.asOf ?? input.as_of ?? undefined,
       }).markdown,
   },
   muninn_handoff: {
@@ -1299,6 +1346,8 @@ const NUMERIC_ARG_KEYS = new Set([
   "maxFiles",
   "timeoutMs",
   "toolCallTimeoutMs",
+  "recencyHalfLifeDays",
+  "recency_half_life_days",
 ]);
 
 const BOOLEAN_ARG_KEYS = new Set([
@@ -1319,6 +1368,7 @@ const BOOLEAN_ARG_KEYS = new Set([
   "force",
   "close",
   "closed",
+  "explain",
 ]);
 
 function coerceArgumentValue(key: string, value: unknown): unknown {
@@ -1394,6 +1444,15 @@ export function normalizeArgs(
     normalized.projectRoot === undefined
   ) {
     normalized.projectRoot = normalized.project_root;
+  }
+  if (normalized.as_of !== undefined && normalized.asOf === undefined) {
+    normalized.asOf = normalized.as_of;
+  }
+  if (
+    normalized.recency_half_life_days !== undefined &&
+    normalized.recencyHalfLifeDays === undefined
+  ) {
+    normalized.recencyHalfLifeDays = normalized.recency_half_life_days;
   }
   if (
     normalized.tsconfig !== undefined &&
@@ -1933,7 +1992,9 @@ export function createMcpServer(
           paths: input.paths ?? undefined,
           budgetChars: briefBudgetFromInput(input),
           expandGraph: input.expandGraph ?? input.expand_graph,
+          detail: input.detail ?? undefined,
           includeShadowed: input.includeShadowed ?? input.include_shadowed ?? undefined,
+          asOf: input.asOf ?? input.as_of ?? undefined,
         });
         return {
           content: [

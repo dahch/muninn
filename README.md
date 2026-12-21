@@ -219,9 +219,11 @@ undocumented conventions, not every task.
 ## Overview
 
 - **Observations with categories** — `decision`, `convention`, `discovery`, `bugfix`,
-  `architecture` — searchable with SQLite **FTS5 + BM25** ranking. Queries run in tiers (exact
-  conjunction, prefix `OR`, trigram substring) and results are compact by default: identity, rank
-  and a short excerpt, with `detail: "full"` for whole bodies.
+  `architecture` — searchable with SQLite **FTS5 + BM25** ranking, combined deterministically with
+  exact topic-key and recency boosts and an explainable `score` per hit. Queries run in tiers (exact
+  conjunction, prefix `OR`, trigram substring) and results are compact by default: identity, rank,
+  score and a short excerpt, with `detail: "full"` for whole bodies. `--as-of` / `asOf` can
+  reconstruct the active knowledge state at any date.
 - **Append-only versioned memory** — a topic key identifies a chain. A new entry that reuses an
   active key is rejected unless it explicitly supersedes the previous one (`supersedes` /
   `--supersedes <key>`); the old row stays intact as `superseded` with `superseded_by` and
@@ -308,17 +310,19 @@ muninn memory init   [--db <path>] [--project <path>] [--no-marker]
 muninn memory save   --category <cat> --title <t> --content <c>
                      [--key <k>] [--supersedes <k>] [--scope project|global] [--json]
 muninn memory list   [--key <k>] [--category <cat>] [--history <k>]
-                     [--scope project|global|all] [--limit <n>] [--json]
+                     [--scope project|global|all] [--limit <n>] [--as-of <date>] [--json]
 muninn memory diff   <key> [--from <id|vN>] [--to <id|vN>]
                      [--category <cat>] [--scope project|global] [--json]
 muninn memory revert   <key> --to <id|vN> [--reason <text>]
                      [--category <cat>] [--scope project|global] [--json]
 muninn memory promote  <key> [--category <cat>] [--reason <text>] [--json]
 muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>]
-                     [--global] [--all-scopes] [--json]
+                     [--global] [--all-scopes] [--json] [--explain]
+                     [--as-of <YYYY-MM-DD|ISO>] [--recency-half-life <days>]
 muninn memory sync   [--import] [--file <path>] [--project <path>]
 muninn memory index  [files...] [--project <path>] [--db <path>]
-muninn memory brief  [--project <path>] [--paths a,b] [--budget <n>] [--all-scopes] [--db <path>]
+muninn memory brief  [--project <path>] [--paths a,b] [--budget <n>] [--all-scopes]
+                     [--as-of <YYYY-MM-DD|ISO>] [--json] [--db <path>]
 muninn memory handoff [status|list|history|search <q>|show <id>]
                      [--goal <t> --state <s>|--close] [--limit <n>] [--active] [--json]
 muninn timeline      [--type observation|handoff|supersession|all]
@@ -380,6 +384,25 @@ derives a chronological feed from observations, handoffs and supersession links;
 and has no table of its own. `muninn doctor` checks chain integrity and exits 1 when it finds
 multiple active observations for the same `(key, category, scope)`, dangling `supersedes`, cycles,
 or `superseded_by` links that disagree with `supersedes`.
+
+**Explainable search ranking and as-of memory.** `muninn memory search` and `muninn_search` no
+longer rank by raw BM25 alone. Each candidate receives a deterministic score:
+`normalized BM25 (0..1) + topic-key exact/segment boost (0.5 / 0.35) + recency boost
+(0.25 × 2^(-ageDays / half-life)) + entity-link bonus (0.25)`; the constants live in
+`src/service/search-ranking.ts`, ties break by ascending observation id, and active-only plus
+scope precedence are unchanged. `--recency-half-life <days>` sets the exponential decay half-life
+(default 90 days; MCP `recencyHalfLifeDays`/`recency_half_life_days`). `--explain` prints `bm25`,
+`keyBoost`, `recencyFactor` and `score` per result; `--json` carries `score` always and the
+explanation fields when `--explain` is passed (MCP `explain: true`). `--as-of <YYYY-MM-DD|ISO>`
+(replaces `today` for recency) reconstructs the knowledge state at that instant for `memory search`,
+`memory brief` and `memory list` (including `--history`) and works over MCP on
+`muninn_search` and `muninn_bootstrap` as `asOf`/`as_of`: entries created at or before T that were
+still current at T, with project-over-global shadowing evaluated as it stood at T. Date-only values
+mean 00:00:00 UTC; a future T yields the current state; invalid dates fail with a clear error.
+`--json` output carries `asOf` (per result/entry, or top-level on brief/history). Timestamps have
+second granularity, with `rowid` as the append-order tie-break when two chain rows share a second.
+For example, `muninn memory search rollout --as-of 2026-02-15 --explain` answers "what did we
+believe about rollout on 2026-02-15?" and shows why each result ranked where it did.
 
 **Scope precedence and promotion.** Valid scopes are `project` and `global`; chain identity stays
 `(key, category, scope)`, so storage and history do not change. For the same `(topicKey, category)`,

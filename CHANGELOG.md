@@ -4,6 +4,22 @@
 
 ### Added
 
+- **Explainable search ranking and as-of memory.** `muninn memory search` and `muninn_search` now
+  rank by an explainable deterministic score: normalized FTS5 BM25 plus a topic-key exact/segment
+  boost, an exponential recency boost on the active entry's `updated_at` (half-life configurable
+  with `--recency-half-life <days>`, default 90, or `recencyHalfLifeDays`/`recency_half_life_days`
+  over MCP; clock injectable as `now` for tests), and the existing entity-link bonus. All weights
+  and defaults are exported and documented in `src/service/search-ranking.ts`; ties break by score
+  then ascending observation id. Results add `score`; `--explain` (CLI) or `explain: true` (MCP)
+  adds `bm25`, `keyBoost`, `recencyFactor` and `score` in human and JSON/MCP output, keeping the
+  default shape additive and active-only + scope precedence unchanged. `--as-of <YYYY-MM-DD|ISO>`
+  (CLI) and `asOf`/`as_of` (MCP) reconstruct the active knowledge state at T — rows created at or
+  before T that were still current at T, with project-over-global shadowing evaluated as it stood
+  at T — for `memory search`, `memory brief`, `memory list` (including `--history`), and MCP
+  `muninn_search`/`muninn_bootstrap`. Search recency is relative to T, future T matches now, invalid
+  dates fail clearly, and `--json` carries `asOf` (plus top-level `asOf` for brief/history).
+  Timestamp granularity remains seconds with `rowid` as the append-order tie-break (documented in
+  DESIGN).
 - **Scope precedence and memory promotion.** Valid scopes remain `project` and `global`, and chain
   identity stays `(key, category, scope)`. For the same `(topicKey, category)`, an active `project`
   entry now shadows the active `global` entry in effective views (`muninn memory search`,
