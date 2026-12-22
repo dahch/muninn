@@ -126,8 +126,17 @@ for the staged setup scope.
 - **Read history when a decision changed.** Pass `includeSuperseded: true` to `muninn_search` or
   `muninn_context`, and call `muninn_diff` for a read-only unified diff between two versions of a key.
   For humans use `muninn memory history <key>`, `muninn memory diff <key>` / `revert`, `muninn timeline`, or the TUI.
+- **Ask what we believed at a date.** Use `--as-of <YYYY-MM-DD|ISO>` on `muninn memory search|brief|list`
+  or `asOf` on `muninn_search`/`muninn_bootstrap` to reconstruct the active knowledge state at that time
+  (scope precedence included); add `--explain` or `explain: true` to see the ranking components.
+- **Inject a budgeted kernel when context is tight.** Call `muninn_kernel` (or `muninn memory kernel
+  [--budget N] [--stats] [--project-only] [--json]`) for a deterministic, token-budgeted Markdown
+  distillation of the active handoff and memory; `asOf` works like `muninn_bootstrap`.
 - **Hand off before finishing.** Call `muninn_handoff` with the goal, current state, next steps and open
-  questions. This is required: it lets a later session start without re-reading the project.
+  questions. This is required: it lets a later session start without re-reading the project. Use action
+  `list` or `search` to recover earlier handoffs after one is superseded or closed. For unattended
+  sessions run `muninn handoff auto [--transcript <path>]` or install the Claude SessionEnd hook with
+  `muninn hooks install --agent claude --auto-handoff`.
 - **Keep the graph fresh.** If the code index is empty or stale, call `muninn_project` action `index`; use
   `muninn_stats` for observation, symbol and edge counts when you need them.
 - **Verify contracts before closing code.** Call `muninn_verify_contract`. A diagnostic with `environment: true`

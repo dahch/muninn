@@ -630,6 +630,10 @@ describe("JSON agent catalog and setup (Iteration 2)", () => {
             { event: "SessionEnd", command: "muninn hook session-end --agent claude" },
             { event: "Stop", command: "muninn hook after-edit --quiet" },
           ],
+          autoHandoff: {
+            event: "SessionEnd",
+            command: "muninn hook session-end",
+          },
         },
         executable: "claude",
       },

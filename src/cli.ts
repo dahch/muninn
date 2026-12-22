@@ -20,6 +20,10 @@ import { handleCheckCommand } from "./commands/check.js";
 import { handleSetupCommand } from "./commands/setup.js";
 import { handleMigrateCommand, handleProjectCommand } from "./commands/project.js";
 import { handleEndSessionCommand, handleHandoffCommand } from "./commands/handoff.js";
+import {
+  handleAutoHandoffCommand,
+  printAutoHandoffUsage,
+} from "./commands/auto-handoff.js";
 import { handleSeedCommand } from "./commands/seed.js";
 import { handleGraphCommand, handleIndexCommand } from "./commands/graph.js";
 import { handleDoctorCommand } from "./commands/doctor.js";
@@ -77,6 +81,7 @@ const BOOLEAN_FLAGS = new Set([
   "--orphans",
   "--project-only",
   "--stats",
+  "--auto-handoff",
 ]);
 
 /**
@@ -144,6 +149,7 @@ Usage:
   muninn memory kernel [--budget <n>] [--project-only] [--stats] [--as-of <YYYY-MM-DD|ISO>] [--json] [--project <path>] [--db <path>]
   muninn memory handoff [status|list|history|search <q>|show <id>]
         [--goal <t> --state <s>|--close] [--limit <n>] [--active] [--json]
+  muninn handoff auto [--transcript <path>] [--dry-run] [--json] [--force]
   muninn timeline [--type observation|handoff|supersession|all]
         [--scope project|global|all] [--order asc|desc] [--limit <n>] [--json]
   muninn tui [--project <path>] [--db <path>] [--no-color]
@@ -181,6 +187,7 @@ Commands:
   restore  merge a snapshot back, idempotently by observation id
   hook     agent-agnostic session-start / session-end / after-edit hooks
   hooks    install or remove Claude Code session hooks (opt-in)
+  handoff  auto-generate a session handoff from transcript and Git state
   end-session  close a session with a handoff (branch, changed files, next steps)
   project  resolve and manage portable project identity (resolve, list, register, rename, forget)
   migrate  move legacy .huginn memory into portable per-project storage
@@ -307,6 +314,30 @@ export async function main(argv: string[]): Promise<void> {
 
   if (command === "end-session") {
     await handleEndSessionCommand(args as Record<string, string | boolean | undefined>);
+    return;
+  }
+
+  if (command === "handoff") {
+    const positionals = (args._positionals as string[] | undefined) ?? [];
+    const subcommand =
+      typeof positionals[0] === "string"
+        ? positionals[0]
+        : typeof args._positional === "string"
+          ? args._positional
+          : undefined;
+    if (!subcommand || subcommand === "help") {
+      printAutoHandoffUsage();
+      return;
+    }
+    if (subcommand.toLowerCase() !== "auto") {
+      console.error(`Unknown handoff subcommand: ${subcommand}`);
+      printAutoHandoffUsage();
+      process.exitCode = 1;
+      return;
+    }
+    await handleAutoHandoffCommand(
+      args as Record<string, string | boolean | undefined>
+    );
     return;
   }
 

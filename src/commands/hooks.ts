@@ -26,9 +26,9 @@ export function printHooksUsage(): void {
   console.log("muninn hooks — agent session hooks (opt-in)");
   console.log("");
   console.log("Usage:");
-  console.log("  muninn hooks status [--agent <id>] [--scope user|project] [--home <path>] [--json]");
+  console.log("  muninn hooks status [--agent <id>] [--scope user|project] [--home <path>] [--auto-handoff] [--json]");
   console.log("  muninn hooks install [--agent <id>] [--scope user|project] [--project <path>]");
-  console.log("                        [--home <path>] [--dry-run] [--force] [--json]");
+  console.log("                        [--home <path>] [--dry-run] [--force] [--auto-handoff] [--json]");
   console.log("  muninn hooks uninstall [--agent <id>] [--scope user|project] [--project <path>]");
   console.log("                          [--home <path>] [--dry-run] [--json]");
   console.log("");
@@ -88,6 +88,16 @@ export async function handleHooksCommand(
     process.exitCode = 1;
     return;
   }
+  const autoHandoff = args["--auto-handoff"] === true;
+  if (autoHandoff && !AGENT_REGISTRY[agent].hooks?.autoHandoff) {
+    console.error(
+      chalk.red(
+        `${AGENT_REGISTRY[agent].label} has no SessionEnd auto-handoff hook descriptor.`
+      )
+    );
+    process.exitCode = 1;
+    return;
+  }
   const resolved = resolveHooksPath(agent, {
     scope,
     projectPath,
@@ -103,7 +113,7 @@ export async function handleHooksCommand(
   const json = Boolean(args["--json"]);
 
   if (subcommand === "status") {
-    const status = getHooksStatus({ path: target });
+    const status = getHooksStatus({ path: target, autoHandoff, agent });
     if (json) {
       console.log(JSON.stringify(status, null, 2));
       return;
@@ -114,11 +124,39 @@ export async function handleHooksCommand(
     for (const command of status.present) console.log("  ✔ " + command);
     for (const command of status.missing) console.log("  ✘ " + command);
     if (status.error) console.log(chalk.red("  " + status.error));
+    const autoState = status.autoHandoff ?? "absent";
+    if (autoState !== "absent" || autoHandoff) {
+      const label =
+        autoState === "present"
+          ? chalk.green("present")
+          : autoState === "outdated"
+            ? chalk.yellow("outdated")
+            : "absent";
+      console.log(
+        `  Auto-handoff: ${label} (${status.autoHandoffCommand ?? "muninn hook session-end"})`
+      );
+      if (status.autoHandoffFound && status.autoHandoffFound !== status.autoHandoffCommand) {
+        console.log(`    Found: ${status.autoHandoffFound}`);
+      }
+      if (autoState === "outdated") {
+        console.log(
+          chalk.dim(
+            `    Run: muninn hooks install --agent ${agent} --auto-handoff`
+          )
+        );
+      }
+    }
     return;
   }
 
   if (subcommand === "install") {
-    const report = setupHooks({ path: target, dryRun, force: Boolean(args["--force"]) });
+    const report = setupHooks({
+      path: target,
+      dryRun,
+      force: Boolean(args["--force"]),
+      autoHandoff,
+      agent,
+    });
     if (json) {
       console.log(JSON.stringify(report, null, 2));
       return;
@@ -131,7 +169,7 @@ export async function handleHooksCommand(
   }
 
   if (subcommand === "uninstall") {
-    const report = uninstallHooks({ path: target, dryRun });
+    const report = uninstallHooks({ path: target, dryRun, autoHandoff, agent });
     if (json) {
       console.log(JSON.stringify(report, null, 2));
       return;
