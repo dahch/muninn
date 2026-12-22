@@ -118,6 +118,7 @@ const ADVERTISED_FIELDS: Record<string, string[]> = {
     "includeShadowed",
     "asOf",
   ],
+  muninn_kernel: ["budget", "asOf"],
 };
 
 export function compactToolSchema(

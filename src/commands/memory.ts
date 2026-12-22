@@ -18,6 +18,10 @@ import { handleHandoffCommand } from "./handoff.js";
 import { indexFilesIntoMuninn } from "../indexer/ast-indexer.js";
 import { sanitizeTerminalText } from "../util/text.js";
 import { plural } from "../util/plural.js";
+import {
+  DEFAULT_KERNEL_BUDGET_TOKENS,
+  resolveKernelBudget,
+} from "../service/kernel.js";
 
 const IGNORED_INDEX_DIRS = new Set([
   "node_modules",
@@ -212,6 +216,7 @@ Usage:
   muninn memory sync [--import] [--file <path>] [--project <path>]
   muninn memory index [files...] [--project <path>] [--db <path>]
   muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all] [--all-scopes] [--full] [--as-of <YYYY-MM-DD|ISO>] [--db <path>]
+  muninn memory kernel [--budget <n>] [--project-only] [--stats] [--as-of <YYYY-MM-DD|ISO>] [--json] [--project <path>] [--db <path>]
   muninn memory dedup [--dry-run] [--project <path>] [--db <path>] [--json]
   muninn memory handoff [status|list|history|search <q>|show <id>]
         [--goal <t> --state <s>|--close] [--limit <n>] [--active] [--json]
@@ -229,7 +234,9 @@ Subcommands:
   sync     Export observations to disk (.jsonl) or import with --import
   index    Index AST symbols and dependencies into Muninn memory
   brief    Print a bounded read-only session brief (Markdown; --all for the
-           complete brief past the 20,000-character numeric ceiling)
+           complete brief past the 20,000-character ceiling)
+  kernel   Print a deterministic token-budgeted memory kernel for prompt
+           injection (default 2,000 estimated tokens; --json for the payload)
   handoff  Save, read, search, list history or close the session handoff
   dedup    Mark redundant observations superseded (seeded copies, identical bodies)
   entity   Inspect or prune ghost entities (placeholder file_path outside the graph)
@@ -1044,6 +1051,60 @@ export async function handleMemoryCommand(
         chalk.red(
           `Error: ${err instanceof Error ? err.message : String(err)}`
         )
+      );
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (subcommand === "kernel") {
+    try {
+      rejectBareFlags(args, ["--budget", "--as-of"]);
+      const rawBudget = stringOption(args, "--budget");
+      let budget = DEFAULT_KERNEL_BUDGET_TOKENS;
+      if (rawBudget !== undefined) {
+        const trimmed = rawBudget.trim();
+        const parsed = Number(trimmed);
+        if (!trimmed || !Number.isFinite(parsed)) {
+          throw new Error(
+            "kernel budget must be a positive integer number of tokens (e.g. --budget 2000)"
+          );
+        }
+        budget = resolveKernelBudget(parsed);
+      }
+      const rawAsOf = stringOption(args, "--as-of");
+      const asOf = rawAsOf !== undefined ? rawAsOf.trim() : undefined;
+
+      const service = new MemoryService({ dbPath, projectRoot });
+      try {
+        const result = service.getKernel({
+          budget,
+          projectOnly: args["--project-only"] === true,
+          asOf,
+        });
+        if (args["--json"]) {
+          const payload: Record<string, unknown> = {
+            budget: result.budget,
+            usedTokens: result.usedTokens,
+            entries: result.entries,
+            truncated: result.truncated,
+            omitted: result.omitted,
+          };
+          if (result.asOf) payload.asOf = result.asOf;
+          if (args["--stats"] === true) {
+            payload.fullTokens = result.fullTokens;
+            payload.savedTokens = result.savedTokens;
+          }
+          console.log(JSON.stringify(payload, null, 2));
+          return;
+        }
+        console.log(result.markdown);
+      } finally {
+        service.close?.();
+      }
+    } catch (err: unknown) {
+      console.error(
+        chalk.red(`Error: ${err instanceof Error ? err.message : String(err)}`)
       );
       process.exitCode = 1;
     }

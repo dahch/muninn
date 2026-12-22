@@ -19,6 +19,7 @@ import {
   VALID_CATEGORIES,
   MAX_SESSION_BRIEF_BUDGET,
   DEFAULT_SESSION_BRIEF_BUDGET,
+  DEFAULT_KERNEL_BUDGET_TOKENS,
   SESSION_BRIEF_ALL_BUDGET,
   readSessionBrief,
   type SessionBriefBudget,
@@ -541,6 +542,37 @@ export const MuninnBootstrapSchema = z.object({
 export type MuninnBootstrapInput = z.infer<typeof MuninnBootstrapSchema>;
 
 /**
+ * Zod schema for muninn_kernel tool arguments.
+ */
+export const MuninnKernelSchema = z.object({
+  budget: z
+    .number()
+    .int("Budget must be an integer")
+    .positive("Budget must be a positive integer number of tokens")
+    .nullish()
+    .default(DEFAULT_KERNEL_BUDGET_TOKENS)
+    .describe(
+      `Maximum estimated tokens (ceil(chars/4)); default ${DEFAULT_KERNEL_BUDGET_TOKENS}`
+    ),
+  asOf: z
+    .string()
+    .trim()
+    .min(1, "asOf cannot be empty")
+    .max(64, "asOf cannot exceed 64 characters")
+    .nullish()
+    .describe("Reconstruct active memory as of this YYYY-MM-DD or ISO 8601 timestamp"),
+  as_of: z
+    .string()
+    .trim()
+    .min(1, "asOf cannot be empty")
+    .max(64, "asOf cannot exceed 64 characters")
+    .nullish()
+    .describe("Reconstruct active memory as of a date (snake_case)"),
+});
+
+export type MuninnKernelInput = z.infer<typeof MuninnKernelSchema>;
+
+/**
  * Zod schema for muninn_handoff tool arguments.
  */
 export const MuninnHandoffSchema = z.object({
@@ -990,6 +1022,19 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
         asOf: input.asOf ?? input.as_of ?? undefined,
       }).markdown,
   },
+  muninn_kernel: {
+    name: "muninn_kernel",
+    description:
+      "Budgeted distilled memory kernel (Markdown) for prompt injection.",
+    schema: MuninnKernelSchema,
+    handler: (service, input) =>
+      service
+        .getKernel({
+          budget: input.budget ?? DEFAULT_KERNEL_BUDGET_TOKENS,
+          asOf: input.asOf ?? input.as_of ?? undefined,
+        })
+        .markdown,
+  },
   muninn_handoff: {
     name: "muninn_handoff",
     description:
@@ -1316,6 +1361,7 @@ export const TOOL_NAMES = [
   "muninn_inspect_symbol",
   "muninn_verify_contract",
   "muninn_bootstrap",
+  "muninn_kernel",
   "muninn_handoff",
   "muninn_project",
   "muninn_explore",
@@ -2017,7 +2063,7 @@ export function createMcpServer(
           {
             type: "text",
             text:
-              isBootstrap || name === "muninn_explore"
+              isBootstrap || name === "muninn_explore" || name === "muninn_kernel"
                 ? String(result)
                 : JSON.stringify(result, null, 2),
           },

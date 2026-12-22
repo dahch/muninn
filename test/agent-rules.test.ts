@@ -33,7 +33,7 @@ describe("shared agent rules", () => {
 
   it("covers every registered MCP tool in the shared bullets", () => {
     const toolNames = Object.values(TOOL_REGISTRY).map((tool) => tool.name);
-    expect(toolNames).toHaveLength(14);
+    expect(toolNames).toHaveLength(15);
     const text = MUNINN_RULES_BULLETS.join("\n");
     for (const name of toolNames) {
       expect(text, name).toContain(`\`${name}\``);

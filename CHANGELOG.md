@@ -4,6 +4,23 @@
 
 ### Added
 
+- **`muninn memory kernel` — budgeted, injectable memory.** `muninn memory kernel [--budget <n>]
+  [--project-only] [--stats] [--as-of <YYYY-MM-DD|ISO>] [--json]` prints a compact deterministic
+  Markdown kernel ready to paste into a prompt. Its first line is
+  `<!-- muninn kernel v1 project=<name> entries=N tokens=T/B -->` (default budget 2,000 estimated
+  tokens, `ceil(chars/4)`), followed by a stats comment (`omitted`, `truncated`, `savedTokens`,
+  `fullTokens`), the active handoff summarized like the brief, and selected active observations with
+  their category, `topicKey`, scope and content. Candidates are the active state with
+  project-over-global shadowing, supersede-chain heads and optional `--as-of` reconstruction;
+  without a query they rank deterministically by importance, recency and scope with an ascending-id
+  tie-break. Entries are included while they fit, the first overflow is cut at a word boundary and
+  marked `[truncated]`, and the complete output never exceeds the token budget. `--json` emits
+  `{ budget, usedTokens, entries: [{ id, topicKey, category, scope, text, tokens }], truncated,
+  omitted }` where `usedTokens = ceil(markdown.length / 4)` — coherent with the Markdown header —
+  and `--stats` adds the savings fields. `--project-only` excludes global entries, and `--as-of`
+  follows the same temporal and scope-precedence rules as the session brief. The MCP server adds
+  `muninn_kernel` (optional `budget` and `asOf`, returned as Markdown directly); the shared agent
+  rules now cover all fifteen tools. No new dependencies.
 - **Ghost entity maintenance.** `muninn memory entity prune [--unknown] [--dry-run] [--json]` removes
   entities whose `file_path` is `unknown`, empty or NULL and that have no counterpart in the indexed
   code graph (`code_symbols.qualified_name` or `code_files.path`), atomically deleting their

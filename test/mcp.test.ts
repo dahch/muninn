@@ -86,7 +86,7 @@ describe("Muninn MCP Server (Model Context Protocol)", () => {
       const response = await client.listTools();
       expect(response).toBeDefined();
       expect(response.tools).toBeInstanceOf(Array);
-      expect(response.tools).toHaveLength(14);
+      expect(response.tools).toHaveLength(15);
 
       const toolNames = response.tools.map((t) => t.name);
       expect(toolNames).toContain("muninn_save");
@@ -97,6 +97,7 @@ describe("Muninn MCP Server (Model Context Protocol)", () => {
       expect(toolNames).toContain("muninn_inspect_symbol");
       expect(toolNames).toContain("muninn_verify_contract");
       expect(toolNames).toContain("muninn_bootstrap");
+      expect(toolNames).toContain("muninn_kernel");
       expect(toolNames).toContain("muninn_handoff");
       expect(toolNames).toContain("muninn_project");
       expect(toolNames).toContain("muninn_explore");
@@ -115,6 +116,7 @@ describe("Muninn MCP Server (Model Context Protocol)", () => {
         "muninn_inspect_symbol",
         "muninn_verify_contract",
         "muninn_bootstrap",
+        "muninn_kernel",
         "muninn_handoff",
         "muninn_project",
         "muninn_explore",
@@ -122,7 +124,7 @@ describe("Muninn MCP Server (Model Context Protocol)", () => {
         "muninn_code_search",
         "muninn_diff",
       ]);
-      expect(MUNINN_TOOLS).toHaveLength(14);
+      expect(MUNINN_TOOLS).toHaveLength(15);
     });
 
     it("verifies tool schemas have valid property structures and descriptions", async () => {
@@ -1819,6 +1821,7 @@ describe("Muninn MCP Server (Model Context Protocol)", () => {
         "muninn_stats",
         "muninn_inspect_symbol",
         "muninn_bootstrap",
+        "muninn_kernel",
         "muninn_handoff",
         "muninn_project",
         "muninn_explore",

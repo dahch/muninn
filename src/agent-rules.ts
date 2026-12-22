@@ -52,6 +52,11 @@ export const MUNINN_RULES_BULLETS: readonly string[] = [
     "  (scope precedence included); add `--explain` or `explain: true` to see the ranking components.",
   ].join("\n"),
   [
+    "- **Inject a budgeted kernel when context is tight.** Call `muninn_kernel` (or `muninn memory kernel",
+    "  [--budget N] [--stats] [--project-only] [--json]`) for a deterministic, token-budgeted Markdown",
+    "  distillation of the active handoff and memory; `asOf` works like `muninn_bootstrap`.",
+  ].join("\n"),
+  [
     "- **Hand off before finishing.** Call `muninn_handoff` with the goal, current state, next steps and open",
     "  questions. This is required: it lets a later session start without re-reading the project. Use action",
     "  `list` or `search` to recover earlier handoffs after one is superseded or closed.",
