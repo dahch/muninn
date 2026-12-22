@@ -22,6 +22,10 @@ import {
   DEFAULT_KERNEL_BUDGET_TOKENS,
   resolveKernelBudget,
 } from "../service/kernel.js";
+import {
+  resolveExpiresAt,
+  resolveObservationImportance,
+} from "../service/observation-metadata.js";
 
 const IGNORED_INDEX_DIRS = new Set([
   "node_modules",
@@ -199,23 +203,29 @@ Usage:
   muninn memory init [--db <path>] [--project <path>]
   muninn memory save --category <cat> --title <t> --content <c>
         [--key <k>] [--supersedes <k>] [--scope project|global]
+        [--importance <1-5>] [--expires-at <ISO|YYYY-MM-DD> | --ttl <30d|12h|45m>]
         [--symbols a,b|<json>] [--agent <name>] [--session <id>]
         [--tags a,b] [--files a,b] [--json]
+  muninn memory get <id> [--json]
+  muninn memory prune --expired [--dry-run] [--json]
+  muninn memory conflicts [--json]
   muninn memory entity prune [--unknown] [--dry-run] [--json]
   muninn memory entity list [--orphans] [--json]
   muninn memory list [--key <k>] [--category <cat>] [--history <k>]
-        [--scope project|global|all] [--limit <n>] [--as-of <date>] [--json]
+        [--scope project|global|all] [--limit <n>] [--as-of <date>]
+        [--include-expired] [--json]
   muninn memory diff <key> [--from <id|vN>] [--to <id|vN>]
         [--category <cat>] [--scope project|global] [--json]
   muninn memory revert <key> --to <id|vN> [--reason <text>]
         [--category <cat>] [--scope project|global] [--json]
   muninn memory promote <key> [--category <cat>] [--reason <text>] [--json]
   muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>]
-        [--global] [--all-scopes] [--json] [--explain]
+        [--global] [--all-scopes] [--include-expired] [--json] [--explain]
         [--as-of <YYYY-MM-DD|ISO>] [--recency-half-life <days>]
+        [--importance-weight <n>]
   muninn memory sync [--import] [--file <path>] [--project <path>]
   muninn memory index [files...] [--project <path>] [--db <path>]
-  muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all] [--all-scopes] [--full] [--as-of <YYYY-MM-DD|ISO>] [--db <path>]
+  muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all] [--all-scopes] [--include-expired] [--full] [--as-of <YYYY-MM-DD|ISO>] [--db <path>]
   muninn memory kernel [--budget <n>] [--project-only] [--stats] [--as-of <YYYY-MM-DD|ISO>] [--json] [--project <path>] [--db <path>]
   muninn memory dedup [--dry-run] [--project <path>] [--db <path>] [--json]
   muninn memory handoff [status|list|history|search <q>|show <id>]
@@ -225,12 +235,18 @@ Subcommands:
   init     Initialize SQLite database and verify schema
   save     Append a memory entry; --supersedes replaces an active key without
            deleting the previous entry from history
+  get      Print one observation by id, including importance and expiresAt
   list     List current (active) entries, or one key's full history with --history
+  prune    Remove expired observations (--expired, --dry-run, --json)
+  conflicts List topic keys with more than one active, non-expired observation
+           in the same category
   diff     Unified diff between two versions of a key (default: previous vs latest)
   revert   Append a new active version from an earlier one; --to selects the version
   promote  Copy the active project entry for a key to global scope, superseding
            the active global entry when one exists (project entry stays active)
-  search   Search observations with explainable BM25 + topic key + recency ranking
+  search   Search observations with explainable BM25 + topic key + recency +
+           importance ranking (--importance-weight <n> multiplies
+           (importance-3)/2; default 0.15, so importance 3 is neutral)
   sync     Export observations to disk (.jsonl) or import with --import
   index    Index AST symbols and dependencies into Muninn memory
   brief    Print a bounded read-only session brief (Markdown; --all for the
@@ -477,6 +493,9 @@ export async function handleMemoryCommand(
         "--key",
         "--supersedes",
         "--scope",
+        "--importance",
+        "--expires-at",
+        "--ttl",
         "--symbols",
         "--agent",
         "--session",
@@ -498,6 +517,17 @@ export async function handleMemoryCommand(
       const scope = scopeOption(stringOption(args, "--scope"), false) as
         | "project"
         | "global";
+      const rawImportance = stringOption(args, "--importance");
+      const importance =
+        rawImportance !== undefined
+          ? resolveObservationImportance(rawImportance, "--importance")
+          : undefined;
+      const rawExpiresAt = stringOption(args, "--expires-at");
+      const rawTtl = stringOption(args, "--ttl");
+      const expiresAt = resolveExpiresAt(
+        { expiresAt: rawExpiresAt ?? null, ttl: rawTtl ?? null, now: Date.now() },
+        { expiresAt: "--expires-at", ttl: "--ttl" }
+      );
       const observation = service.saveObservation({
         category,
         title: title.trim(),
@@ -510,6 +540,8 @@ export async function handleMemoryCommand(
         sessionId: stringOption(args, "--session"),
         tags: splitListOption(stringOption(args, "--tags")),
         files: splitListOption(stringOption(args, "--files")),
+        importance,
+        expiresAt,
       });
       if (args["--json"]) {
         console.log(JSON.stringify(observation, null, 2));
@@ -696,6 +728,134 @@ export async function handleMemoryCommand(
     return;
   }
 
+  if (subcommand === "prune") {
+    const service = new MemoryService({ dbPath, projectRoot });
+    try {
+      if (args["--expired"] !== true) {
+        throw new Error("--expired is required (e.g. muninn memory prune --expired)");
+      }
+      const report = service.pruneExpiredObservations({
+        dryRun: Boolean(args["--dry-run"]),
+      });
+      if (args["--json"]) {
+        console.log(JSON.stringify(report, null, 2));
+        return;
+      }
+      if (report.matched === 0) {
+        console.log(chalk.green("✔ No expired observations found."));
+        return;
+      }
+      const summary = `${
+        report.dryRun ? "Would prune" : "Pruned"
+      } ${plural(report.matched, "expired observation")}`;
+      console.log(
+        report.dryRun ? chalk.yellow(summary) : chalk.green(`✔ ${summary}`)
+      );
+      for (const observation of report.observations.slice(0, 50)) {
+        console.log(
+          chalk.dim(
+            `  - ${observation.title} [${observation.category}] expires_at=${observation.expires_at} id=${observation.id}`
+          )
+        );
+      }
+      if (report.observations.length > 50) {
+        console.log(chalk.dim(`  … ${report.observations.length - 50} more`));
+      }
+      if (report.dryRun) {
+        console.log(chalk.dim("  Dry run: nothing was written."));
+      }
+    } catch (err: unknown) {
+      console.error(
+        chalk.red(`Error: ${err instanceof Error ? err.message : String(err)}`)
+      );
+      process.exitCode = 1;
+    } finally {
+      service.close?.();
+    }
+    return;
+  }
+
+  if (subcommand === "conflicts") {
+    const service = new MemoryService({ dbPath, projectRoot });
+    try {
+      const conflicts = service.findConflicts();
+      if (args["--json"]) {
+        console.log(JSON.stringify(conflicts, null, 2));
+        return;
+      }
+      if (conflicts.length === 0) {
+        console.log(chalk.green("✔ No possible conflicts found."));
+        return;
+      }
+      console.log(
+        chalk.yellow(
+          `${conflicts.length} possible conflict(s) — no rows were changed:`
+        )
+      );
+      for (const conflict of conflicts) {
+        console.log(
+          `  - ${conflict.topicKey} [${conflict.category}] (${plural(
+            conflict.count,
+            "active observation"
+          )})`
+        );
+        console.log(chalk.dim(`    ids: ${conflict.ids.join(", ")}`));
+        console.log(chalk.dim(`    ${conflict.summary}`));
+      }
+    } catch (err: unknown) {
+      console.error(
+        chalk.red(`Error: ${err instanceof Error ? err.message : String(err)}`)
+      );
+      process.exitCode = 1;
+    } finally {
+      service.close?.();
+    }
+    return;
+  }
+
+  if (subcommand === "get") {
+    const positionalId =
+      positionals?.[0] ??
+      (typeof args._positional === "string" && args._positional !== "get"
+        ? args._positional
+        : undefined);
+    const id = (positionalId ?? stringOption(args, "--id"))?.trim();
+    if (!id) {
+      console.error(chalk.red("Error: An observation id is required."));
+      process.exitCode = 1;
+      return;
+    }
+    const service = new MemoryService({ dbPath, projectRoot });
+    try {
+      rejectBareFlags(args, ["--id"]);
+      const observation = service.getObservation(id);
+      if (!observation) {
+        console.error(chalk.red(`Error: Observation not found: ${id}`));
+        process.exitCode = 1;
+        return;
+      }
+      if (args["--json"]) {
+        console.log(JSON.stringify(observation, null, 2));
+        return;
+      }
+      console.log(
+        `${chalk.cyan(`[${observation.category.toUpperCase()}]`)} ${chalk.bold(observation.title)}`
+      );
+      console.log(
+        `  ${chalk.dim("ID:")} ${observation.id}  ${chalk.dim("importance:")} ${observation.importance ?? 3}  ${chalk.dim("expiresAt:")} ${observation.expiresAt ?? "-"}`
+      );
+      console.log(observation.content);
+    } catch (err: unknown) {
+      console.error(
+        chalk.red(`Error: ${err instanceof Error ? err.message : String(err)}`)
+      );
+      process.exitCode = 1;
+    } finally {
+      service.close?.();
+    }
+    return;
+  }
+
   if (subcommand === "list") {
     const service = new MemoryService({ dbPath, projectRoot });
     try {
@@ -766,6 +926,7 @@ export async function handleMemoryCommand(
         scope,
         limit,
         asOf,
+        includeExpired: args["--include-expired"] === true,
       });
       if (args["--json"]) {
         console.log(JSON.stringify(entries, null, 2));
@@ -832,6 +993,11 @@ export async function handleMemoryCommand(
       process.exitCode = 1;
       return;
     }
+    if (args["--importance-weight"] === true) {
+      console.error(chalk.red("Error: --importance-weight requires a value"));
+      process.exitCode = 1;
+      return;
+    }
     const rawAsOf = stringOption(args, "--as-of");
     const asOf = rawAsOf !== undefined ? rawAsOf.trim() : undefined;
     let recencyHalfLifeDays: number | undefined;
@@ -846,6 +1012,25 @@ export async function handleMemoryCommand(
         return;
       }
       recencyHalfLifeDays = parsed;
+    }
+    let importanceWeight: number | undefined;
+    const rawImportanceWeight = stringOption(args, "--importance-weight");
+    if (rawImportanceWeight !== undefined) {
+      const parsed = Number(rawImportanceWeight.trim());
+      if (
+        !rawImportanceWeight.trim() ||
+        !Number.isFinite(parsed) ||
+        parsed < 0
+      ) {
+        console.error(
+          chalk.red(
+            "Error: --importance-weight requires a non-negative number (default 0.15; multiplies (importance-3)/2)"
+          )
+        );
+        process.exitCode = 1;
+        return;
+      }
+      importanceWeight = parsed;
     }
 
     const category =
@@ -866,8 +1051,10 @@ export async function handleMemoryCommand(
         limit,
         includeGlobal: Boolean(args["--global"]) || allScopes,
         includeShadowed: allScopes,
+        includeExpired: args["--include-expired"] === true,
         asOf,
         recencyHalfLifeDays,
+        importanceWeight,
         explain,
       });
 
@@ -910,6 +1097,7 @@ export async function handleMemoryCommand(
             `bm25: ${(obs.bm25 ?? 0).toFixed(4)}`,
             `keyBoost: ${(obs.keyBoost ?? 0).toFixed(4)}`,
             `recencyFactor: ${(obs.recencyFactor ?? 0).toFixed(4)}`,
+            `importanceBoost: ${(obs.importanceBoost ?? 0).toFixed(4)}`,
           ];
           if (obs.entityBoost !== undefined) {
             parts.push(`entityBoost: ${obs.entityBoost.toFixed(4)}`);
@@ -1039,6 +1227,7 @@ export async function handleMemoryCommand(
         budgetChars,
         detail: args["--full"] === true ? "full" : undefined,
         includeShadowed: args["--all-scopes"] === true,
+        includeExpired: args["--include-expired"] === true,
         asOf,
       });
       if (args["--json"]) {
@@ -1089,6 +1278,7 @@ export async function handleMemoryCommand(
             entries: result.entries,
             truncated: result.truncated,
             omitted: result.omitted,
+            omittedExpired: result.omittedExpired,
           };
           if (result.asOf) payload.asOf = result.asOf;
           if (args["--stats"] === true) {

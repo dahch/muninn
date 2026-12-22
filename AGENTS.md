@@ -118,8 +118,12 @@ for the staged setup scope.
 - **Save what the session settles** with `muninn_save` (valid category): conventions, decisions, constraints,
   discoveries, costly bugs. Use a stable lowercase dot-namespaced `topicKey` like `style.modules` or
   `auth.boundary`; `scope` defaults to `project` and is `global` only for cross-project preferences. Pass `symbols` as `{ name, filePath, type }` or `src/file.ts::name` (bare names resolve only when unique in the indexed graph); add `files`/`agent`/`sessionId`, use `muninn_link_symbol` for one symbol, and search first to avoid duplicate keys.
+  Optional `importance` (1-5, default 3; small search ranking boost) and `expiresAt` (ISO UTC; CLI `--ttl 30d|12h|45m`) mark priority and expiry; expired entries are hidden from search/list/brief/kernel and removed with `muninn memory prune --expired`.
 - **Supersede explicitly.** If the active key already exists, pass `supersedes: "<key>"`; without it the save
   is rejected. The previous entry stays intact in history with `superseded_by` and is never deleted.
+- **Watch for conflicts and expiry.** `muninn memory conflicts` lists active non-expired observations that
+  share a `topicKey` and category (project/global or legacy duplicates) without resolving them; `muninn doctor`
+  warns about `possible_conflict` and `expired_observations`, and `muninn memory prune --expired` removes expired entries.
 - **Scopes: project shadows global.** For the same `topicKey` and category, an active `project` entry
   hides the active `global` entry in search, context and brief. Pass `includeShadowed: true` (`--all-scopes`)
   to see it marked `shadowed by project`, or promote it with `muninn memory promote <key>`.

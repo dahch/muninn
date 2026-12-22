@@ -194,6 +194,27 @@ export const MuninnSaveSchema = z.object({
     .describe(
       "project (default) or global: a global observation is shareable by every project and appears in every brief"
     ),
+  importance: z
+    .number()
+    .int("Importance must be an integer")
+    .min(1, "Importance must be between 1 and 5")
+    .max(5, "Importance must be between 1 and 5")
+    .nullish()
+    .describe("Importance from 1 (low) to 5 (high); default 3"),
+  expiresAt: z
+    .string()
+    .trim()
+    .min(1, "expiresAt cannot be empty")
+    .max(64, "expiresAt cannot exceed 64 characters")
+    .nullish()
+    .describe("Expiry as an ISO 8601 timestamp or YYYY-MM-DD date"),
+  expires_at: z
+    .string()
+    .trim()
+    .min(1, "expiresAt cannot be empty")
+    .max(64, "expiresAt cannot exceed 64 characters")
+    .nullish()
+    .describe("Expiry as an ISO 8601 timestamp or YYYY-MM-DD date (snake_case)"),
 });
 
 export type MuninnSaveInput = z.infer<typeof MuninnSaveSchema>;
@@ -249,6 +270,14 @@ export const MuninnSearchSchema = z.object({
     .describe(
       "Whether to include global observations shadowed by an active project entry with the same key and category (default false, snake_case)"
     ),
+  includeExpired: z
+    .boolean()
+    .nullish()
+    .describe("Whether to include expired observations (default false)"),
+  include_expired: z
+    .boolean()
+    .nullish()
+    .describe("Whether to include expired observations (default false, snake_case)"),
   detail: DetailSchema,
   match: z
     .enum(["smart", "all"])
@@ -283,7 +312,17 @@ export const MuninnSearchSchema = z.object({
   explain: z
     .boolean()
     .nullish()
-    .describe("Include bm25, keyBoost and recencyFactor per result"),
+    .describe("Include bm25, keyBoost, recencyFactor and importanceBoost per result"),
+  importanceWeight: z
+    .number()
+    .min(0, "importanceWeight must be non-negative")
+    .nullish()
+    .describe("Importance boost weight (default 0.15)"),
+  importance_weight: z
+    .number()
+    .min(0, "importanceWeight must be non-negative")
+    .nullish()
+    .describe("Importance boost weight (default 0.15, snake_case)"),
 });
 
 export type MuninnSearchInput = z.infer<typeof MuninnSearchSchema>;
@@ -339,6 +378,14 @@ export const MuninnContextSchema = z.object({
     .describe(
       "Whether to include global observations shadowed by an active project entry with the same key and category (default false, snake_case)"
     ),
+  includeExpired: z
+    .boolean()
+    .nullish()
+    .describe("Whether to include expired observations (default false)"),
+  include_expired: z
+    .boolean()
+    .nullish()
+    .describe("Whether to include expired observations (default false, snake_case)"),
   detail: DetailSchema,
 });
 
@@ -521,6 +568,14 @@ export const MuninnBootstrapSchema = z.object({
     .describe(
       "Whether to include global preferences shadowed by a project entry, marked as shadowed (default false, snake_case)"
     ),
+  includeExpired: z
+    .boolean()
+    .nullish()
+    .describe("Whether to include expired observations (default false)"),
+  include_expired: z
+    .boolean()
+    .nullish()
+    .describe("Whether to include expired observations (default false, snake_case)"),
   asOf: z
     .string()
     .trim()
@@ -1019,6 +1074,7 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
         expandGraph: input.expandGraph ?? input.expand_graph,
         detail: input.detail ?? undefined,
         includeShadowed: input.includeShadowed ?? input.include_shadowed ?? undefined,
+        includeExpired: input.includeExpired ?? input.include_expired ?? undefined,
         asOf: input.asOf ?? input.as_of ?? undefined,
       }).markdown,
   },
@@ -1398,6 +1454,9 @@ const NUMERIC_ARG_KEYS = new Set([
   "toolCallTimeoutMs",
   "recencyHalfLifeDays",
   "recency_half_life_days",
+  "importance",
+  "importanceWeight",
+  "importance_weight",
 ]);
 
 const BOOLEAN_ARG_KEYS = new Set([
@@ -1408,6 +1467,8 @@ const BOOLEAN_ARG_KEYS = new Set([
   "include_superseded",
   "includeClosed",
   "include_closed",
+  "includeExpired",
+  "include_expired",
   "includeGlobal",
   "include_global",
   "includeShadowed",
@@ -1499,10 +1560,22 @@ export function normalizeArgs(
     normalized.asOf = normalized.as_of;
   }
   if (
+    normalized.expires_at !== undefined &&
+    normalized.expiresAt === undefined
+  ) {
+    normalized.expiresAt = normalized.expires_at;
+  }
+  if (
     normalized.recency_half_life_days !== undefined &&
     normalized.recencyHalfLifeDays === undefined
   ) {
     normalized.recencyHalfLifeDays = normalized.recency_half_life_days;
+  }
+  if (
+    normalized.importance_weight !== undefined &&
+    normalized.importanceWeight === undefined
+  ) {
+    normalized.importanceWeight = normalized.importance_weight;
   }
   if (
     normalized.tsconfig !== undefined &&
@@ -1539,6 +1612,12 @@ export function normalizeArgs(
     normalized.includeShadowed === undefined
   ) {
     normalized.includeShadowed = normalized.include_shadowed;
+  }
+  if (
+    normalized.include_expired !== undefined &&
+    normalized.includeExpired === undefined
+  ) {
+    normalized.includeExpired = normalized.include_expired;
   }
   if (
     normalized.include_closed !== undefined &&

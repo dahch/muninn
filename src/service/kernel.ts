@@ -77,6 +77,8 @@ export interface KernelOptions {
   asOf?: string | Date | number | null;
   as_of?: string | Date | number | null;
   stats?: boolean | null;
+  /** Injected clock for expiry filtering (epoch ms, Date or ISO). */
+  now?: number | Date | string | null;
 }
 
 export interface KernelEntry {
@@ -94,6 +96,8 @@ export interface KernelResult {
   entries: KernelEntry[];
   truncated: boolean;
   omitted: number;
+  /** Active observations omitted because their expiry was at or before now. */
+  omittedExpired: number;
   markdown: string;
   asOf?: string;
   /** Estimated tokens of the complete, unbudgeted kernel content. */
@@ -116,6 +120,8 @@ export interface KernelBuildInput {
   asOf?: string | null;
   /** Clock used for recency ranking; defaults to the latest candidate time. */
   nowMs?: number;
+  /** Count of active observations excluded because they were expired. */
+  omittedExpired?: number;
   /**
    * Estimated tokens of the complete session brief used for the savings
    * statistic; defaults to the complete unbudgeted kernel content.
@@ -277,6 +283,7 @@ function renderKernelHeader(
 
 function renderKernelStatsLine(input: {
   omitted: string | number;
+  omittedExpired: string | number;
   truncated: boolean;
   savedTokens: string | number;
   fullTokens: string | number;
@@ -284,6 +291,7 @@ function renderKernelStatsLine(input: {
 }): string {
   const fields = [
     `omitted=${input.omitted}`,
+    `omittedExpired=${input.omittedExpired}`,
     `truncated=${input.truncated ? "true" : "false"}`,
     `savedTokens=${input.savedTokens}`,
     `fullTokens=${input.fullTokens}`,
@@ -370,6 +378,14 @@ export function buildKernelResult(input: KernelBuildInput): KernelResult {
     input.baselineTokens >= 0
       ? Math.ceil(input.baselineTokens)
       : kernelContentTokens;
+  const rawOmittedExpired = input.omittedExpired ?? 0;
+  const omittedExpired = Number.isFinite(rawOmittedExpired)
+    ? Math.max(0, Math.trunc(rawOmittedExpired))
+    : 0;
+  const expiredWarning =
+    omittedExpired > 0
+      ? `_Warning: ${omittedExpired} expired observation(s) omitted._`
+      : null;
 
   const headerMax = renderKernelHeader(
     projectName,
@@ -428,6 +444,7 @@ export function buildKernelResult(input: KernelBuildInput): KernelResult {
         markdown !==
           renderKernelHeader(projectName, 0, usedTokens, budget),
       omitted,
+      omittedExpired,
       markdown,
       ...(asOf ? { asOf } : {}),
       fullTokens,
@@ -441,6 +458,7 @@ export function buildKernelResult(input: KernelBuildInput): KernelResult {
 
   const statsWorst = renderKernelStatsLine({
     omitted: maxIntToken(ranked.length),
+    omittedExpired: maxIntToken(omittedExpired),
     truncated: false,
     savedTokens: maxIntToken(fullTokens),
     fullTokens: maxIntToken(fullTokens),
@@ -448,8 +466,15 @@ export function buildKernelResult(input: KernelBuildInput): KernelResult {
   });
   const statsIncluded =
     maxChars >= headerMax.length + 1 + statsWorst.length + 2;
+  const statsReserve = statsIncluded ? 1 + statsWorst.length : 0;
+  const warningIncluded =
+    expiredWarning !== null &&
+    maxChars >=
+      headerMax.length + statsReserve + 1 + expiredWarning.length + 2;
   const headReserveLength =
-    headerMax.length + (statsIncluded ? 1 + statsWorst.length : 0);
+    headerMax.length +
+    statsReserve +
+    (warningIncluded && expiredWarning ? 1 + expiredWarning.length : 0);
   const bodyBudgetChars = Math.max(0, maxChars - headReserveLength - 2);
 
   let remaining = bodyBudgetChars;
@@ -546,6 +571,7 @@ export function buildKernelResult(input: KernelBuildInput): KernelResult {
     const rawStatsLine = statsIncluded
       ? renderKernelStatsLine({
           omitted,
+          omittedExpired,
           truncated,
           savedTokens,
           fullTokens,
@@ -560,7 +586,10 @@ export function buildKernelResult(input: KernelBuildInput): KernelResult {
             )} -->`
           : rawStatsLine
         : null;
-    const head = statsLine ? `${header}\n${statsLine}` : header;
+    const headLines = [header];
+    if (statsLine) headLines.push(statsLine);
+    if (warningIncluded && expiredWarning) headLines.push(expiredWarning);
+    const head = headLines.join("\n");
     markdown = body ? `${head}\n\n${body}` : head;
     const actual = estimateKernelTokens(markdown);
     if (actual === usedTokens) break;
@@ -574,6 +603,7 @@ export function buildKernelResult(input: KernelBuildInput): KernelResult {
     entries,
     truncated,
     omitted,
+    omittedExpired,
     markdown,
     ...(asOf ? { asOf } : {}),
     fullTokens,

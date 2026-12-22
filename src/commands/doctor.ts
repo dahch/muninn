@@ -14,6 +14,7 @@ import chalk from "chalk";
 import Database from "better-sqlite3";
 import {
   memoryDbPath,
+  globalMemoryDbPath,
   muninnHome,
   projectStorageDir,
   resolveProjectContext,
@@ -36,6 +37,15 @@ import {
   analyzeObservationIntegrity,
   type MemoryIntegrityReport,
 } from "../service/memory-versioning.js";
+import {
+  findExpiredObservations,
+  type ExpiredObservation,
+} from "../service/expired-maintenance.js";
+import {
+  findConflictsInDatabase,
+  type MemoryConflict,
+} from "../service/conflict-detection.js";
+import { migrateExistingDatabase } from "../db/client.js";
 
 export function printDoctorUsage(): void {
   console.log(`muninn doctor — diagnose Muninn across projects and agents
@@ -44,9 +54,12 @@ Usage:
   muninn doctor [--project <path>] [--json]
 
 Reports the resolved project and portable storage, memory and code-graph counts,
-memory-chain integrity, ghost entities, and the state of every known agent MCP
-configuration. Read-only. Broken supersession chains make the command exit 1;
-ghost entities are reported as warnings with 'muninn memory entity prune' as the fix.
+memory-chain integrity, ghost entities, expired observations and topic-key
+conflicts, and the state of every known agent MCP configuration. Never creates a
+database, config or directory; an existing older database is migrated to the
+current schema before it is inspected. Broken supersession chains make the
+command exit 1; ghost entities, expired observations and possible conflicts are
+warnings with a fix hint.
 `);
 }
 
@@ -362,6 +375,48 @@ function readGhostEntities(dbPath: string, projectId: string | null): GhostEntit
   }
 }
 
+function readExpiredObservations(
+  dbPath: string,
+  projectId: string | null
+): ExpiredObservation[] {
+  if (!fs.existsSync(dbPath)) return [];
+  let db: Database.Database | null = null;
+  try {
+    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    return findExpiredObservations(db, { projectId });
+  } catch {
+    return [];
+  } finally {
+    db?.close();
+  }
+}
+
+function readConflicts(
+  dbPath: string,
+  projectId: string | null
+): MemoryConflict[] {
+  if (!fs.existsSync(dbPath)) return [];
+  let db: Database.Database | null = null;
+  let globalDb: Database.Database | null = null;
+  try {
+    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    try {
+      globalDb = new Database(globalMemoryDbPath(), {
+        readonly: true,
+        fileMustExist: true,
+      });
+    } catch {
+      globalDb = null;
+    }
+    return findConflictsInDatabase(db, { projectId, globalDb });
+  } catch {
+    return [];
+  } finally {
+    db?.close();
+    globalDb?.close();
+  }
+}
+
 export async function handleDoctorCommand(
   args: Record<string, string | boolean | undefined>
 ): Promise<void> {
@@ -375,9 +430,22 @@ export async function handleDoctorCommand(
     explicitRoot: explicit ?? process.cwd(),
   });
   const dbPath = memoryDbPath(context.uid);
+  if (fs.existsSync(dbPath)) {
+    try {
+      migrateExistingDatabase(dbPath);
+    } catch {
+      // Diagnostics stay fail-open: an unreadable or corrupt file is reported below.
+    }
+  }
   const memory = countMemory(dbPath);
   const integrity = memory.exists ? readMemoryIntegrity(dbPath) : null;
   const ghosts = memory.exists ? readGhostEntities(dbPath, memory.projectId) : [];
+  const expired = memory.exists
+    ? readExpiredObservations(dbPath, memory.projectId)
+    : [];
+  const conflicts = memory.exists
+    ? readConflicts(dbPath, memory.projectId)
+    : [];
 
   let graph = null as ReturnType<typeof getIndexStatus> | null;
   let freshness = null as ReturnType<typeof checkIndexFreshness> | null;
@@ -527,6 +595,18 @@ export async function handleDoctorCommand(
       `Ghost entity: ${ghost.identifier} (${ghost.entity_type}, file_path=${ghost.file_path ?? "NULL"}, id: ${ghost.id}) — run 'muninn memory entity prune' to remove it.`
     );
   }
+  if (expired.length > 0) {
+    warnings.push(
+      `expired_observations: ${expired.length} expired observation(s) (ids: ${expired
+        .map((entry) => entry.id)
+        .join(", ")}) — run 'muninn memory prune --expired' to remove them.`
+    );
+  }
+  for (const conflict of conflicts) {
+    warnings.push(
+      `possible_conflict: topicKey "${conflict.topicKey}" (${conflict.category}) has ${conflict.count} active observations (ids: ${conflict.ids.join(", ")}) — review with 'muninn memory conflicts'.`
+    );
+  }
   for (const rules of rulesProbes) {
     if (
       rules.state === "malformed" ||
@@ -573,6 +653,35 @@ export async function handleDoctorCommand(
         : null,
   };
 
+  const expiredReport = {
+    ok: expired.length === 0,
+    type: "expired_observations",
+    count: expired.length,
+    ids: expired.map((entry) => entry.id),
+    hint:
+      expired.length > 0
+        ? "Run 'muninn memory prune --expired' to delete expired observations."
+        : null,
+  };
+  const conflictReport = {
+    ok: conflicts.length === 0,
+    type: "possible_conflict",
+    count: conflicts.length,
+    issues: conflicts.map((conflict) => ({
+      type: "possible_conflict",
+      topicKey: conflict.topicKey,
+      topic_key: conflict.topicKey,
+      category: conflict.category,
+      ids: conflict.ids,
+      summary: conflict.summary,
+      message: `Topic key "${conflict.topicKey}" (${conflict.category}) has ${conflict.count} active observations`,
+    })),
+    hint:
+      conflicts.length > 0
+        ? "Inspect with 'muninn memory conflicts' and resolve explicitly (for example with --supersedes)."
+        : null,
+  };
+
   if (args["--json"]) {
     console.log(
       JSON.stringify(
@@ -590,6 +699,8 @@ export async function handleDoctorCommand(
           memory,
           integrity,
           ghosts: ghostReport,
+          expiredObservations: expiredReport,
+          conflicts: conflictReport,
           graph,
           graphFreshness: freshness,
           agents: probes,
@@ -654,6 +765,50 @@ export async function handleDoctorCommand(
     }
     console.log(
       chalk.dim("  Run 'muninn memory entity prune' to remove them.")
+    );
+  }
+
+  console.log("\nMemory conflicts");
+  if (!memory.exists) {
+    console.log(chalk.dim("  Not checked (no memory database)."));
+  } else if (conflicts.length === 0) {
+    console.log(`  ${chalk.green("OK")} — no possible conflicts found.`);
+  } else {
+    console.log(
+      chalk.yellow(
+        `  ${conflicts.length} possible conflict(s) (not auto-resolved):`
+      )
+    );
+    for (const conflict of conflicts) {
+      console.log(
+        `  - ${conflict.topicKey} [${conflict.category}] — ${conflict.summary}`
+      );
+      console.log(chalk.dim(`    ids: ${conflict.ids.join(", ")}`));
+    }
+    console.log(
+      chalk.dim("  Run 'muninn memory conflicts' to inspect them.")
+    );
+  }
+
+  console.log("\nExpired observations");
+  if (!memory.exists) {
+    console.log(chalk.dim("  Not checked (no memory database)."));
+  } else if (expired.length === 0) {
+    console.log(`  ${chalk.green("OK")} — no expired observations found.`);
+  } else {
+    console.log(
+      chalk.yellow(`  ${expired.length} expired observation(s):`)
+    );
+    for (const entry of expired.slice(0, 20)) {
+      console.log(
+        `  - ${entry.title} [${entry.category}] expires_at: ${entry.expires_at} id: ${entry.id}`
+      );
+    }
+    if (expired.length > 20) {
+      console.log(chalk.dim(`  … ${expired.length - 20} more`));
+    }
+    console.log(
+      chalk.dim("  Run 'muninn memory prune --expired' to remove them.")
     );
   }
 

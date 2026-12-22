@@ -358,7 +358,7 @@ describe("note category and schema v8 migration", () => {
         "('decision', 'convention', 'discovery', 'bugfix', 'architecture', 'note')",
         "('decision', 'convention', 'discovery', 'bugfix', 'architecture')"
       )
-      .replace("-- Version 8 (user_version = 8)", "-- Version 7 (user_version = 7)");
+      .replace("-- Version 9 (user_version = 9)", "-- Version 7 (user_version = 7)");
     expect(oldSchema).not.toContain("'note'");
 
     const legacy = new Database(dbPath);
@@ -399,7 +399,7 @@ describe("note category and schema v8 migration", () => {
 
     const db = getDatabase(dbPath);
     try {
-      expect(SCHEMA_VERSION).toBe(8);
+      expect(SCHEMA_VERSION).toBe(9);
       expect(db.pragma("user_version", { simple: true })).toBe(SCHEMA_VERSION);
 
       const row = db

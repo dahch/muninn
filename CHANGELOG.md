@@ -4,6 +4,35 @@
 
 ### Added
 
+- **Observation importance, expiry and pruning (schema v9).** `observations` gains
+  `importance INTEGER NOT NULL DEFAULT 3 CHECK(importance BETWEEN 1 AND 5)` and `expires_at TEXT NULL`
+  (ISO UTC). The idempotent v9 migration preserves existing rows, links, indexes, triggers and FTS data,
+  upgrades databases created by v6/v7/v8, and is applied by `muninn memory init` and `muninn doctor`
+  (which migrates an existing older file before inspecting it and still never creates a database).
+  `muninn memory save` accepts `--importance <1-5>` (default 3; out of range exits 1),
+  `--expires-at <ISO|YYYY-MM-DD>` and `--ttl <30d|12h|45m>` (mutually exclusive; invalid dates and
+  durations exit 1), stored as canonical ISO UTC. `muninn_save` exposes `importance` and `expiresAt`
+  (plus the `expires_at` alias). `muninn memory get <id> [--json]` and `muninn memory list --json`
+  include `importance` and `expiresAt`; JSONL snapshots carry both fields. Search ranking gains an
+  explainable `importanceBoost = importanceWeight * (importance - 3) / 2` contribution (default
+  `importanceWeight` 0.15, so importance 3 contributes 0 and existing orderings stay stable), exposed
+  under `--explain`/`explain: true` and overridable with `--importance-weight <n>` or MCP
+  `importanceWeight`/`importance_weight`; the formula and default are documented in `muninn memory
+  --help`. Search, context, list, brief and kernel exclude observations with `expires_at <= now` by
+  default; `--include-expired` (CLI) and `includeExpired`/`include_expired` (MCP) restore them for
+  search/list/context/brief. The kernel always excludes expired rows, adds `omittedExpired` to its JSON
+  payload and stats comment, and prints a warning when entries were omitted. `muninn memory prune
+  --expired [--dry-run] [--json]` deletes expired observations transactionally with a
+  `matched`/`deleted`/`dryRun` report (idempotent; removes entity links and updates FTS).
+  `muninn doctor` reports `expired_observations` with count, ids and the prune hint, and is clean after
+  the prune. No new dependencies.
+- **Possible topic-key conflicts.** `muninn memory conflicts [--json]` lists active, non-expired
+  observations that share a `(category, topicKey)` across project and global scope (including legacy
+  same-scope duplicates) with ids, count, scopes and a summary; it never auto-resolves them.
+  `muninn doctor` emits one `possible_conflict` warning per conflicted topicKey with the ids and a hint,
+  keeps exit code 0, and includes the structured `conflicts` report in `--json`. `src/agent-rules.ts`
+  and the checked-in AGENTS.md rules block document the new save metadata, conflict inspection and expiry workflow.
+  No new dependencies.
 - **Memory retrieval evaluation harness.** `bench/memory-retrieval/` adds a dependency-free Node harness
   (`npm run bench:retrieval -- ingest|eval|all ...`, or `node bench/memory-retrieval/run.mjs`) for
   LongMemEval-S style datasets. `ingest` saves each unique haystack session as one observation

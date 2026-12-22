@@ -27,6 +27,8 @@ const ADVERTISED_ALIASES = new Set([
   "include_superseded",
   "include_shadowed",
   "config_file",
+  "expires_at",
+  "include_expired",
 ]);
 
 function shorten(text: string): string {
@@ -70,6 +72,8 @@ const ADVERTISED_FIELDS: Record<string, string[]> = {
     "symbols",
     "supersedes",
     "supersedesTopicKey",
+    "importance",
+    "expiresAt",
   ],
   muninn_handoff: [
     "action",
@@ -96,10 +100,12 @@ const ADVERTISED_FIELDS: Record<string, string[]> = {
     "allProjects",
     "includeSuperseded",
     "includeShadowed",
+    "includeExpired",
     "detail",
     "asOf",
     "explain",
     "recencyHalfLifeDays",
+    "importanceWeight",
   ],
   muninn_context: [
     "limit",
@@ -108,6 +114,7 @@ const ADVERTISED_FIELDS: Record<string, string[]> = {
     "allProjects",
     "includeSuperseded",
     "includeShadowed",
+    "includeExpired",
     "detail",
   ],
   muninn_bootstrap: [
@@ -116,6 +123,7 @@ const ADVERTISED_FIELDS: Record<string, string[]> = {
     "expandGraph",
     "detail",
     "includeShadowed",
+    "includeExpired",
     "asOf",
   ],
   muninn_kernel: ["budget", "asOf"],
