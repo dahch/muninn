@@ -775,6 +775,44 @@ export async function handleMemoryCommand(
     return;
   }
 
+  if (subcommand === "conflicts") {
+    const service = new MemoryService({ dbPath, projectRoot });
+    try {
+      const conflicts = service.findConflicts();
+      if (args["--json"]) {
+        console.log(JSON.stringify(conflicts, null, 2));
+        return;
+      }
+      if (conflicts.length === 0) {
+        console.log(chalk.green("✔ No possible conflicts found."));
+        return;
+      }
+      console.log(
+        chalk.yellow(
+          `${conflicts.length} possible conflict(s) — no rows were changed:`
+        )
+      );
+      for (const conflict of conflicts) {
+        console.log(
+          `  - ${conflict.topicKey} [${conflict.category}] (${plural(
+            conflict.count,
+            "active observation"
+          )})`
+        );
+        console.log(chalk.dim(`    ids: ${conflict.ids.join(", ")}`));
+        console.log(chalk.dim(`    ${conflict.summary}`));
+      }
+    } catch (err: unknown) {
+      console.error(
+        chalk.red(`Error: ${err instanceof Error ? err.message : String(err)}`)
+      );
+      process.exitCode = 1;
+    } finally {
+      service.close?.();
+    }
+    return;
+  }
+
   if (subcommand === "get") {
     const positionalId =
       positionals?.[0] ??

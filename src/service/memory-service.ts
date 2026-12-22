@@ -47,6 +47,10 @@ import {
   type PruneExpiredObservationsOptions,
   type PruneExpiredObservationsReport,
 } from "./expired-maintenance.js";
+import {
+  findConflictsInDatabase,
+  type MemoryConflict,
+} from "./conflict-detection.js";
 import { checkIndexFreshness } from "../graph/indexer.js";
 import { lookupSymbol } from "../graph/queries.js";
 import {
@@ -675,6 +679,11 @@ export interface IMemoryService {
   pruneExpiredObservations(
     options?: PruneExpiredObservationsOptions
   ): PruneExpiredObservationsReport;
+  findConflicts(options?: {
+    projectId?: string | null;
+    project_id?: string | null;
+    now?: number | Date | string | null;
+  }): MemoryConflict[];
   linkSymbol(
     inputOrObsId: LinkSymbolInput | string,
     symbol?: SymbolInput | string
@@ -5313,6 +5322,30 @@ export class MemoryService implements IMemoryService {
         options?.project_id ??
         this._currentProject.id,
     });
+  }
+
+  /**
+   * Lists active, non-expired observations that share `(category, topicKey)`
+   * across this project's store and the global store. Never resolves them.
+   */
+  public findConflicts(options?: {
+    projectId?: string | null;
+    project_id?: string | null;
+    now?: number | Date | string | null;
+  }): MemoryConflict[] {
+    const globalDb = this.openGlobalReadOnly();
+    try {
+      return findConflictsInDatabase(this._db, {
+        projectId:
+          options?.projectId ??
+          options?.project_id ??
+          this._currentProject.id,
+        now: options?.now,
+        globalDb,
+      });
+    } finally {
+      globalDb?.close();
+    }
   }
 
   /**

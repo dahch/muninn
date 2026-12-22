@@ -14,6 +14,7 @@ import chalk from "chalk";
 import Database from "better-sqlite3";
 import {
   memoryDbPath,
+  globalMemoryDbPath,
   muninnHome,
   projectStorageDir,
   resolveProjectContext,
@@ -40,6 +41,10 @@ import {
   findExpiredObservations,
   type ExpiredObservation,
 } from "../service/expired-maintenance.js";
+import {
+  findConflictsInDatabase,
+  type MemoryConflict,
+} from "../service/conflict-detection.js";
 import { migrateExistingDatabase } from "../db/client.js";
 
 export function printDoctorUsage(): void {
@@ -386,6 +391,32 @@ function readExpiredObservations(
   }
 }
 
+function readConflicts(
+  dbPath: string,
+  projectId: string | null
+): MemoryConflict[] {
+  if (!fs.existsSync(dbPath)) return [];
+  let db: Database.Database | null = null;
+  let globalDb: Database.Database | null = null;
+  try {
+    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    try {
+      globalDb = new Database(globalMemoryDbPath(), {
+        readonly: true,
+        fileMustExist: true,
+      });
+    } catch {
+      globalDb = null;
+    }
+    return findConflictsInDatabase(db, { projectId, globalDb });
+  } catch {
+    return [];
+  } finally {
+    db?.close();
+    globalDb?.close();
+  }
+}
+
 export async function handleDoctorCommand(
   args: Record<string, string | boolean | undefined>
 ): Promise<void> {
@@ -411,6 +442,9 @@ export async function handleDoctorCommand(
   const ghosts = memory.exists ? readGhostEntities(dbPath, memory.projectId) : [];
   const expired = memory.exists
     ? readExpiredObservations(dbPath, memory.projectId)
+    : [];
+  const conflicts = memory.exists
+    ? readConflicts(dbPath, memory.projectId)
     : [];
 
   let graph = null as ReturnType<typeof getIndexStatus> | null;
@@ -568,6 +602,11 @@ export async function handleDoctorCommand(
         .join(", ")}) — run 'muninn memory prune --expired' to remove them.`
     );
   }
+  for (const conflict of conflicts) {
+    warnings.push(
+      `possible_conflict: topicKey "${conflict.topicKey}" (${conflict.category}) has ${conflict.count} active observations (ids: ${conflict.ids.join(", ")}) — review with 'muninn memory conflicts'.`
+    );
+  }
   for (const rules of rulesProbes) {
     if (
       rules.state === "malformed" ||
@@ -624,6 +663,24 @@ export async function handleDoctorCommand(
         ? "Run 'muninn memory prune --expired' to delete expired observations."
         : null,
   };
+  const conflictReport = {
+    ok: conflicts.length === 0,
+    type: "possible_conflict",
+    count: conflicts.length,
+    issues: conflicts.map((conflict) => ({
+      type: "possible_conflict",
+      topicKey: conflict.topicKey,
+      topic_key: conflict.topicKey,
+      category: conflict.category,
+      ids: conflict.ids,
+      summary: conflict.summary,
+      message: `Topic key "${conflict.topicKey}" (${conflict.category}) has ${conflict.count} active observations`,
+    })),
+    hint:
+      conflicts.length > 0
+        ? "Inspect with 'muninn memory conflicts' and resolve explicitly (for example with --supersedes)."
+        : null,
+  };
 
   if (args["--json"]) {
     console.log(
@@ -643,6 +700,7 @@ export async function handleDoctorCommand(
           integrity,
           ghosts: ghostReport,
           expiredObservations: expiredReport,
+          conflicts: conflictReport,
           graph,
           graphFreshness: freshness,
           agents: probes,
@@ -707,6 +765,28 @@ export async function handleDoctorCommand(
     }
     console.log(
       chalk.dim("  Run 'muninn memory entity prune' to remove them.")
+    );
+  }
+
+  console.log("\nMemory conflicts");
+  if (!memory.exists) {
+    console.log(chalk.dim("  Not checked (no memory database)."));
+  } else if (conflicts.length === 0) {
+    console.log(`  ${chalk.green("OK")} — no possible conflicts found.`);
+  } else {
+    console.log(
+      chalk.yellow(
+        `  ${conflicts.length} possible conflict(s) (not auto-resolved):`
+      )
+    );
+    for (const conflict of conflicts) {
+      console.log(
+        `  - ${conflict.topicKey} [${conflict.category}] — ${conflict.summary}`
+      );
+      console.log(chalk.dim(`    ids: ${conflict.ids.join(", ")}`));
+    }
+    console.log(
+      chalk.dim("  Run 'muninn memory conflicts' to inspect them.")
     );
   }
 
