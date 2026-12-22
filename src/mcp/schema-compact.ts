@@ -100,6 +100,7 @@ const ADVERTISED_FIELDS: Record<string, string[]> = {
     "allProjects",
     "includeSuperseded",
     "includeShadowed",
+    "includeExpired",
     "detail",
     "asOf",
     "explain",
@@ -112,6 +113,7 @@ const ADVERTISED_FIELDS: Record<string, string[]> = {
     "allProjects",
     "includeSuperseded",
     "includeShadowed",
+    "includeExpired",
     "detail",
   ],
   muninn_bootstrap: [
@@ -120,6 +122,7 @@ const ADVERTISED_FIELDS: Record<string, string[]> = {
     "expandGraph",
     "detail",
     "includeShadowed",
+    "includeExpired",
     "asOf",
   ],
   muninn_kernel: ["budget", "asOf"],

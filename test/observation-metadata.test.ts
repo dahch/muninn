@@ -376,7 +376,7 @@ describe("observation importance and expiry metadata", () => {
       expect(defaulted.expires_at).toBeNull();
       expect(defaulted.expiresAt).toBeNull();
 
-      const fixedNow = Date.parse("2026-01-01T00:00:00Z");
+      const fixedNow = Date.parse("2099-01-01T00:00:00Z");
       const withTtl = service.saveObservation({
         category: "decision",
         title: "High importance TTL",
@@ -388,7 +388,7 @@ describe("observation importance and expiry metadata", () => {
       savedId = withTtl.id;
       expiresAt = withTtl.expiresAt!;
       expect(withTtl.importance).toBe(5);
-      expect(expiresAt).toBe("2026-01-01T12:00:00.000Z");
+      expect(expiresAt).toBe("2099-01-01T12:00:00.000Z");
       expect(withTtl.expires_at).toBe(expiresAt);
 
       const loaded = service.getObservation(savedId);

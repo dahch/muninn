@@ -36,6 +36,10 @@ import {
   analyzeObservationIntegrity,
   type MemoryIntegrityReport,
 } from "../service/memory-versioning.js";
+import {
+  findExpiredObservations,
+  type ExpiredObservation,
+} from "../service/expired-maintenance.js";
 import { migrateExistingDatabase } from "../db/client.js";
 
 export function printDoctorUsage(): void {
@@ -366,6 +370,22 @@ function readGhostEntities(dbPath: string, projectId: string | null): GhostEntit
   }
 }
 
+function readExpiredObservations(
+  dbPath: string,
+  projectId: string | null
+): ExpiredObservation[] {
+  if (!fs.existsSync(dbPath)) return [];
+  let db: Database.Database | null = null;
+  try {
+    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    return findExpiredObservations(db, { projectId });
+  } catch {
+    return [];
+  } finally {
+    db?.close();
+  }
+}
+
 export async function handleDoctorCommand(
   args: Record<string, string | boolean | undefined>
 ): Promise<void> {
@@ -389,6 +409,9 @@ export async function handleDoctorCommand(
   const memory = countMemory(dbPath);
   const integrity = memory.exists ? readMemoryIntegrity(dbPath) : null;
   const ghosts = memory.exists ? readGhostEntities(dbPath, memory.projectId) : [];
+  const expired = memory.exists
+    ? readExpiredObservations(dbPath, memory.projectId)
+    : [];
 
   let graph = null as ReturnType<typeof getIndexStatus> | null;
   let freshness = null as ReturnType<typeof checkIndexFreshness> | null;
@@ -538,6 +561,13 @@ export async function handleDoctorCommand(
       `Ghost entity: ${ghost.identifier} (${ghost.entity_type}, file_path=${ghost.file_path ?? "NULL"}, id: ${ghost.id}) — run 'muninn memory entity prune' to remove it.`
     );
   }
+  if (expired.length > 0) {
+    warnings.push(
+      `expired_observations: ${expired.length} expired observation(s) (ids: ${expired
+        .map((entry) => entry.id)
+        .join(", ")}) — run 'muninn memory prune --expired' to remove them.`
+    );
+  }
   for (const rules of rulesProbes) {
     if (
       rules.state === "malformed" ||
@@ -584,6 +614,17 @@ export async function handleDoctorCommand(
         : null,
   };
 
+  const expiredReport = {
+    ok: expired.length === 0,
+    type: "expired_observations",
+    count: expired.length,
+    ids: expired.map((entry) => entry.id),
+    hint:
+      expired.length > 0
+        ? "Run 'muninn memory prune --expired' to delete expired observations."
+        : null,
+  };
+
   if (args["--json"]) {
     console.log(
       JSON.stringify(
@@ -601,6 +642,7 @@ export async function handleDoctorCommand(
           memory,
           integrity,
           ghosts: ghostReport,
+          expiredObservations: expiredReport,
           graph,
           graphFreshness: freshness,
           agents: probes,
@@ -665,6 +707,28 @@ export async function handleDoctorCommand(
     }
     console.log(
       chalk.dim("  Run 'muninn memory entity prune' to remove them.")
+    );
+  }
+
+  console.log("\nExpired observations");
+  if (!memory.exists) {
+    console.log(chalk.dim("  Not checked (no memory database)."));
+  } else if (expired.length === 0) {
+    console.log(`  ${chalk.green("OK")} — no expired observations found.`);
+  } else {
+    console.log(
+      chalk.yellow(`  ${expired.length} expired observation(s):`)
+    );
+    for (const entry of expired.slice(0, 20)) {
+      console.log(
+        `  - ${entry.title} [${entry.category}] expires_at: ${entry.expires_at} id: ${entry.id}`
+      );
+    }
+    if (expired.length > 20) {
+      console.log(chalk.dim(`  … ${expired.length - 20} more`));
+    }
+    console.log(
+      chalk.dim("  Run 'muninn memory prune --expired' to remove them.")
     );
   }
 

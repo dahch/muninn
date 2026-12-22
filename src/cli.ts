@@ -77,6 +77,8 @@ const BOOLEAN_FLAGS = new Set([
   "--active",
   "--all-scopes",
   "--explain",
+  "--include-expired",
+  "--expired",
   "--unknown",
   "--orphans",
   "--project-only",

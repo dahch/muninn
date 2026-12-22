@@ -270,6 +270,14 @@ export const MuninnSearchSchema = z.object({
     .describe(
       "Whether to include global observations shadowed by an active project entry with the same key and category (default false, snake_case)"
     ),
+  includeExpired: z
+    .boolean()
+    .nullish()
+    .describe("Whether to include expired observations (default false)"),
+  include_expired: z
+    .boolean()
+    .nullish()
+    .describe("Whether to include expired observations (default false, snake_case)"),
   detail: DetailSchema,
   match: z
     .enum(["smart", "all"])
@@ -360,6 +368,14 @@ export const MuninnContextSchema = z.object({
     .describe(
       "Whether to include global observations shadowed by an active project entry with the same key and category (default false, snake_case)"
     ),
+  includeExpired: z
+    .boolean()
+    .nullish()
+    .describe("Whether to include expired observations (default false)"),
+  include_expired: z
+    .boolean()
+    .nullish()
+    .describe("Whether to include expired observations (default false, snake_case)"),
   detail: DetailSchema,
 });
 
@@ -542,6 +558,14 @@ export const MuninnBootstrapSchema = z.object({
     .describe(
       "Whether to include global preferences shadowed by a project entry, marked as shadowed (default false, snake_case)"
     ),
+  includeExpired: z
+    .boolean()
+    .nullish()
+    .describe("Whether to include expired observations (default false)"),
+  include_expired: z
+    .boolean()
+    .nullish()
+    .describe("Whether to include expired observations (default false, snake_case)"),
   asOf: z
     .string()
     .trim()
@@ -1040,6 +1064,7 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
         expandGraph: input.expandGraph ?? input.expand_graph,
         detail: input.detail ?? undefined,
         includeShadowed: input.includeShadowed ?? input.include_shadowed ?? undefined,
+        includeExpired: input.includeExpired ?? input.include_expired ?? undefined,
         asOf: input.asOf ?? input.as_of ?? undefined,
       }).markdown,
   },
@@ -1430,6 +1455,8 @@ const BOOLEAN_ARG_KEYS = new Set([
   "include_superseded",
   "includeClosed",
   "include_closed",
+  "includeExpired",
+  "include_expired",
   "includeGlobal",
   "include_global",
   "includeShadowed",
@@ -1567,6 +1594,12 @@ export function normalizeArgs(
     normalized.includeShadowed === undefined
   ) {
     normalized.includeShadowed = normalized.include_shadowed;
+  }
+  if (
+    normalized.include_expired !== undefined &&
+    normalized.includeExpired === undefined
+  ) {
+    normalized.includeExpired = normalized.include_expired;
   }
   if (
     normalized.include_closed !== undefined &&
