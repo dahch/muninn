@@ -248,6 +248,7 @@ export interface HandoffInput {
   next_steps?: string[] | null;
   decisions?: string[] | null;
   blockers?: string[] | null;
+  tags?: string[] | null;
   /** Mark the handoff closed instead of active (it is no longer "current"). */
   closed?: boolean;
 }
@@ -266,6 +267,7 @@ export interface Handoff {
   next_steps: string[];
   decisions: string[];
   blockers: string[];
+  tags: string[];
   /** The handoff that replaced this one when it was superseded. */
   superseded_by: string | null;
   created_at: string;
@@ -1397,13 +1399,14 @@ interface HandoffRow {
   next_steps: string | null;
   decisions: string | null;
   blockers: string | null;
+  tags: string | null;
   superseded_by: string | null;
   created_at: string;
   updated_at: string;
 }
 
 const HANDOFF_COLUMNS = `id, project_id, goal, state, status, agent, session_id, branch,
-  files_touched, open_questions, next_steps, decisions, blockers, superseded_by,
+  files_touched, open_questions, next_steps, decisions, blockers, tags, superseded_by,
   created_at, updated_at`;
 
 function rowToHandoff(row: HandoffRow): Handoff {
@@ -1421,6 +1424,7 @@ function rowToHandoff(row: HandoffRow): Handoff {
     next_steps: parseJsonArray(row.next_steps),
     decisions: parseJsonArray(row.decisions),
     blockers: parseJsonArray(row.blockers),
+    tags: parseJsonArray(row.tags),
     superseded_by: row.superseded_by ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -3090,8 +3094,8 @@ export class MemoryService implements IMemoryService {
         .prepare(
           `INSERT INTO handoffs
              (id, project_id, goal, state, status, agent, session_id, branch,
-              files_touched, open_questions, next_steps, decisions, blockers)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              files_touched, open_questions, next_steps, decisions, blockers, tags)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           id,
@@ -3106,7 +3110,8 @@ export class MemoryService implements IMemoryService {
           toJsonArray(input.openQuestions ?? input.open_questions),
           toJsonArray(input.nextSteps ?? input.next_steps),
           toJsonArray(input.decisions),
-          toJsonArray(input.blockers)
+          toJsonArray(input.blockers),
+          toJsonArray(input.tags)
         );
     })();
 
@@ -5685,6 +5690,7 @@ export class MemoryService implements IMemoryService {
           next_steps: parseJsonArray(row.next_steps),
           decisions: parseJsonArray(row.decisions),
           blockers: parseJsonArray(row.blockers),
+          tags: parseJsonArray(row.tags),
           superseded_by: row.superseded_by ?? null,
           created_at: row.created_at,
           updated_at: row.updated_at,
@@ -5788,9 +5794,9 @@ export class MemoryService implements IMemoryService {
       const insertHandoffStmt = this._db.prepare(
         `INSERT OR IGNORE INTO handoffs
            (id, project_id, goal, state, status, agent, session_id, branch,
-            files_touched, open_questions, next_steps, decisions, blockers,
+            files_touched, open_questions, next_steps, decisions, blockers, tags,
             superseded_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
 
       for (const line of rawLines) {
@@ -5838,6 +5844,7 @@ export class MemoryService implements IMemoryService {
             toJsonArray(record.next_steps),
             toJsonArray(record.decisions),
             toJsonArray(record.blockers),
+            toJsonArray(record.tags),
             record.superseded_by ?? record.supersededBy ?? null,
             record.created_at ?? new Date().toISOString(),
             record.updated_at ?? record.created_at ?? new Date().toISOString()

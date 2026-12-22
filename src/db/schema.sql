@@ -1,5 +1,5 @@
 -- Muninn Engine Database Schema
--- Version 6 (user_version = 6)
+-- Version 7 (user_version = 7)
 
 -- Projects table
 CREATE TABLE IF NOT EXISTS projects (
@@ -157,6 +157,7 @@ CREATE TABLE IF NOT EXISTS handoffs (
   next_steps TEXT,
   decisions TEXT,
   blockers TEXT,
+  tags TEXT,
   superseded_by TEXT,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,

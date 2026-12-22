@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import chalk from "chalk";
 import { MemoryService, type Handoff } from "../service/memory-service.js";
 import { plural } from "../util/plural.js";
+import { handleAutoHandoffCommand } from "./auto-handoff.js";
 
 function splitList(value: string | boolean | undefined): string[] {
   if (typeof value !== "string") return [];
@@ -105,6 +106,7 @@ function printHandoff(handoff: Handoff, rank?: number): void {
   console.log(`  Goal:  ${handoff.goal}`);
   console.log(`  State: ${handoff.state}`);
   if (handoff.agent) console.log(`  Agent: ${handoff.agent}`);
+  if (handoff.tags.length > 0) console.log(`  Tags: ${handoff.tags.join(", ")}`);
   if (handoff.branch) console.log(`  Branch: ${handoff.branch}`);
   if (handoff.superseded_by) {
     console.log(`  Superseded by: ${handoff.superseded_by}`);
@@ -137,6 +139,10 @@ export async function handleHandoffCommand(
 ): Promise<void> {
   if (args["--help"] || args["-h"]) {
     printHandoffUsage();
+    return;
+  }
+  if (positionals[0]?.toLowerCase() === "auto") {
+    await handleAutoHandoffCommand(args);
     return;
   }
   const dbPath = typeof args["--db"] === "string" ? args["--db"] : undefined;

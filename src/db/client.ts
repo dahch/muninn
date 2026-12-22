@@ -125,7 +125,7 @@ export interface EnsureProjectOptions {
 }
 
 export const SCHEMA_SQL = `-- Muninn Engine Database Schema
--- Version 6 (user_version = 6)
+-- Version 7 (user_version = 7)
 
 -- Projects table
 CREATE TABLE IF NOT EXISTS projects (
@@ -283,6 +283,7 @@ CREATE TABLE IF NOT EXISTS handoffs (
   next_steps TEXT,
   decisions TEXT,
   blockers TEXT,
+  tags TEXT,
   superseded_by TEXT,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -587,7 +588,7 @@ export function getDatabase(
 }
 
 /** Current schema version tracked in `PRAGMA user_version`. */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 function tableColumns(db: Database.Database, table: string): Set<string> {
   const rows = db
@@ -806,6 +807,11 @@ export function migrateDatabase(db: Database.Database): number {
         END;
       `);
       db.exec("INSERT INTO code_symbols_fts(code_symbols_fts) VALUES('rebuild')");
+    }
+
+    // v6 → v7: provenance tags for session handoffs, matching observations.
+    if (!tableColumns(db, "handoffs").has("tags")) {
+      db.exec("ALTER TABLE handoffs ADD COLUMN tags TEXT");
     }
 
     db.pragma(`user_version = ${SCHEMA_VERSION}`);
