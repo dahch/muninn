@@ -11,6 +11,7 @@
  *         + topicKeyBoost(query, topic_key)
  *         + recencyFactor(updated_at, now, halfLifeDays)
  *         + entityBoost (when the row is linked to an entity named in the query)
+ *         + importanceBoost (importanceWeight * (importance - 3) / 2)
  *
  * `normalizedBm25` maps raw SQLite FTS5 `bm25()` ranks (lower is better) onto
  * [0, 1] per candidate set: best = 1, worst = 0. `topicKeyBoost` is
@@ -22,8 +23,10 @@
  *   recencyFactor = RECENCY_MAX_BOOST * 2^(-ageDays / halfLifeDays)
  *
  * where ageDays is `max(0, now - updated_at)` (future timestamps clamp to 0).
- * Ties are broken by ascending observation id so the order never depends on
- * SQLite row order or insertion timing.
+ * Importance is an integer 1..5 with 3 as the neutral default, so importance 3
+ * contributes 0; 5 adds +weight and 1 subtracts -weight. Ties are broken by
+ * ascending observation id so the order never depends on SQLite row order or
+ * insertion timing.
  *
  * All weights and defaults live in this module and are exported so tests,
  * docs and future tuning have a single source of truth.
@@ -45,6 +48,11 @@ export const TOPIC_KEY_SEGMENT_BOOST = 0.35;
 export const RECENCY_MAX_BOOST = 0.25;
 /** Existing bonus when an observation links an entity named in the query. */
 export const ENTITY_BOOST = 0.25;
+/**
+ * Default weight for observation importance: multiplies (importance - 3) / 2,
+ * so importance 3 is neutral, 5 adds +0.15 and 1 subtracts -0.15.
+ */
+export const DEFAULT_IMPORTANCE_WEIGHT = 0.15;
 
 export type TopicKeyMatchKind = "exact" | "segment" | "none";
 
@@ -62,6 +70,8 @@ export interface RankedComponents {
   recencyFactor: number;
   /** Entity-link bonus (0 unless the entity boost applied). */
   entityBoost: number;
+  /** Importance contribution: importanceWeight * (importance - 3) / 2. */
+  importanceBoost: number;
   /** Final explainable score: higher is better. */
   score: number;
 }
@@ -75,6 +85,8 @@ export interface RankingCandidate {
   created_at?: string | null;
   /** True when an observation-linked entity is named in the query. */
   entityBoosted?: boolean;
+  /** Observation importance in 1..5; defaults to 3 (neutral). */
+  importance?: number | null;
 }
 
 export interface RankingOptions {
@@ -82,6 +94,33 @@ export interface RankingOptions {
   /** Clock used for recency, in epoch milliseconds (injected for tests). */
   nowMs: number;
   recencyHalfLifeDays: number;
+  /** Weight for (importance - 3) / 2; defaults to DEFAULT_IMPORTANCE_WEIGHT. */
+  importanceWeight?: number | null;
+}
+
+export function resolveImportanceWeight(
+  value: number | null | undefined
+): number {
+  if (value === undefined || value === null) {
+    return DEFAULT_IMPORTANCE_WEIGHT;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new Error(
+      "importanceWeight must be a non-negative number (e.g. --importance-weight 0.15)"
+    );
+  }
+  return value;
+}
+
+export function computeImportanceBoost(
+  importance: number | null | undefined,
+  weight: number
+): number {
+  const level =
+    typeof importance === "number" && Number.isFinite(importance)
+      ? importance
+      : 3;
+  return weight * ((level - 3) / 2);
 }
 
 export function resolveRecencyHalfLifeDays(
@@ -203,6 +242,7 @@ export function rankSearchCandidates<T extends RankingCandidate>(
   options: RankingOptions
 ): Array<T & RankedComponents> {
   const halfLife = resolveRecencyHalfLifeDays(options.recencyHalfLifeDays);
+  const importanceWeight = resolveImportanceWeight(options.importanceWeight);
   const normalized = normalizeBm25Scores(candidates.map((row) => row.rank));
   const ranked = candidates.map((candidate, index) => {
     const bm25 = normalized[index] ?? 0;
@@ -213,14 +253,23 @@ export function rankSearchCandidates<T extends RankingCandidate>(
       halfLife
     );
     const entityBoost = candidate.entityBoosted ? ENTITY_BOOST : 0;
+    const importanceBoost = computeImportanceBoost(
+      candidate.importance,
+      importanceWeight
+    );
     const score =
-      BM25_WEIGHT * bm25 + keyBoost + recencyFactor + entityBoost;
+      BM25_WEIGHT * bm25 +
+      keyBoost +
+      recencyFactor +
+      entityBoost +
+      importanceBoost;
     return {
       ...candidate,
       bm25,
       keyBoost,
       recencyFactor,
       entityBoost,
+      importanceBoost,
       score,
     };
   });

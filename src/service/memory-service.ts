@@ -363,8 +363,11 @@ export interface SearchOptions {
   /** Recency half-life in days; defaults to DEFAULT_RECENCY_HALF_LIFE_DAYS (90). */
   recencyHalfLifeDays?: number | null;
   recency_half_life_days?: number | null;
-  /** Include bm25, keyBoost and recencyFactor fields per result. */
+  /** Include bm25, keyBoost, recencyFactor, importanceBoost fields per result. */
   explain?: boolean | null;
+  /** Override the importance weight (default 0.15). */
+  importanceWeight?: number | null;
+  importance_weight?: number | null;
 }
 
 export interface SearchResult extends ObservationWithEntities {
@@ -377,6 +380,8 @@ export interface SearchResult extends ObservationWithEntities {
   keyBoost?: number;
   /** Present when `explain` is requested: recency boost contribution. */
   recencyFactor?: number;
+  /** Present when `explain` is requested: importance boost contribution. */
+  importanceBoost?: number;
   /** Present only when the entity-link bonus applied. */
   entityBoost?: number;
   /** Present when `asOf` was requested: canonical as-of value. */
@@ -3820,6 +3825,7 @@ export class MemoryService implements IMemoryService {
         updated_at: updatedForRecency,
         created_at: observation.created_at,
         entityBoosted: boosted.has(observation.id),
+        importance: observation.importance ?? DEFAULT_OBSERVATION_IMPORTANCE,
         observation,
       };
     });
@@ -3860,6 +3866,7 @@ export class MemoryService implements IMemoryService {
           updated_at: updatedForRecency,
           created_at: base.created_at,
           entityBoosted: false,
+          importance: base.importance ?? DEFAULT_OBSERVATION_IMPORTANCE,
           observation: base,
           shadowed: observation.shadowed,
           shadowedBy: observation.shadowedBy,
@@ -3871,6 +3878,8 @@ export class MemoryService implements IMemoryService {
       query: options.query,
       nowMs: recencyNowMs,
       recencyHalfLifeDays: halfLifeDays,
+      importanceWeight:
+        options.importanceWeight ?? options.importance_weight ?? undefined,
     });
     const selected = ranked.slice(0, limit);
     const obsIds = selected.map((item) => item.observation.id);
@@ -3890,6 +3899,7 @@ export class MemoryService implements IMemoryService {
         result.bm25 = item.bm25;
         result.keyBoost = item.keyBoost;
         result.recencyFactor = item.recencyFactor;
+        result.importanceBoost = item.importanceBoost;
         if (item.entityBoost > 0) result.entityBoost = item.entityBoost;
       }
       if (asOf) result.asOf = asOf.asOf;

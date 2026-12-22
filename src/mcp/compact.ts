@@ -43,6 +43,7 @@ export interface CompactSearchResult extends CompactObservation {
   bm25?: number;
   keyBoost?: number;
   recencyFactor?: number;
+  importanceBoost?: number;
   entityBoost?: number;
   asOf?: string;
 }
@@ -93,6 +94,9 @@ export function compactSearchResults(
     if (result.keyBoost !== undefined) compact.keyBoost = result.keyBoost;
     if (result.recencyFactor !== undefined) {
       compact.recencyFactor = result.recencyFactor;
+    }
+    if (result.importanceBoost !== undefined) {
+      compact.importanceBoost = result.importanceBoost;
     }
     if (result.entityBoost !== undefined) compact.entityBoost = result.entityBoost;
     if (result.asOf !== undefined) compact.asOf = result.asOf;

@@ -105,6 +105,7 @@ const ADVERTISED_FIELDS: Record<string, string[]> = {
     "asOf",
     "explain",
     "recencyHalfLifeDays",
+    "importanceWeight",
   ],
   muninn_context: [
     "limit",

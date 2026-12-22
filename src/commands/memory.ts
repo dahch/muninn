@@ -222,6 +222,7 @@ Usage:
   muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>]
         [--global] [--all-scopes] [--include-expired] [--json] [--explain]
         [--as-of <YYYY-MM-DD|ISO>] [--recency-half-life <days>]
+        [--importance-weight <n>]
   muninn memory sync [--import] [--file <path>] [--project <path>]
   muninn memory index [files...] [--project <path>] [--db <path>]
   muninn memory brief [--project <path>] [--paths a,b] [--budget <n>|all] [--all] [--all-scopes] [--include-expired] [--full] [--as-of <YYYY-MM-DD|ISO>] [--db <path>]
@@ -243,7 +244,9 @@ Subcommands:
   revert   Append a new active version from an earlier one; --to selects the version
   promote  Copy the active project entry for a key to global scope, superseding
            the active global entry when one exists (project entry stays active)
-  search   Search observations with explainable BM25 + topic key + recency ranking
+  search   Search observations with explainable BM25 + topic key + recency +
+           importance ranking (--importance-weight <n> multiplies
+           (importance-3)/2; default 0.15, so importance 3 is neutral)
   sync     Export observations to disk (.jsonl) or import with --import
   index    Index AST symbols and dependencies into Muninn memory
   brief    Print a bounded read-only session brief (Markdown; --all for the
@@ -952,6 +955,11 @@ export async function handleMemoryCommand(
       process.exitCode = 1;
       return;
     }
+    if (args["--importance-weight"] === true) {
+      console.error(chalk.red("Error: --importance-weight requires a value"));
+      process.exitCode = 1;
+      return;
+    }
     const rawAsOf = stringOption(args, "--as-of");
     const asOf = rawAsOf !== undefined ? rawAsOf.trim() : undefined;
     let recencyHalfLifeDays: number | undefined;
@@ -966,6 +974,25 @@ export async function handleMemoryCommand(
         return;
       }
       recencyHalfLifeDays = parsed;
+    }
+    let importanceWeight: number | undefined;
+    const rawImportanceWeight = stringOption(args, "--importance-weight");
+    if (rawImportanceWeight !== undefined) {
+      const parsed = Number(rawImportanceWeight.trim());
+      if (
+        !rawImportanceWeight.trim() ||
+        !Number.isFinite(parsed) ||
+        parsed < 0
+      ) {
+        console.error(
+          chalk.red(
+            "Error: --importance-weight requires a non-negative number (default 0.15; multiplies (importance-3)/2)"
+          )
+        );
+        process.exitCode = 1;
+        return;
+      }
+      importanceWeight = parsed;
     }
 
     const category =
@@ -989,6 +1016,7 @@ export async function handleMemoryCommand(
         includeExpired: args["--include-expired"] === true,
         asOf,
         recencyHalfLifeDays,
+        importanceWeight,
         explain,
       });
 
@@ -1031,6 +1059,7 @@ export async function handleMemoryCommand(
             `bm25: ${(obs.bm25 ?? 0).toFixed(4)}`,
             `keyBoost: ${(obs.keyBoost ?? 0).toFixed(4)}`,
             `recencyFactor: ${(obs.recencyFactor ?? 0).toFixed(4)}`,
+            `importanceBoost: ${(obs.importanceBoost ?? 0).toFixed(4)}`,
           ];
           if (obs.entityBoost !== undefined) {
             parts.push(`entityBoost: ${obs.entityBoost.toFixed(4)}`);

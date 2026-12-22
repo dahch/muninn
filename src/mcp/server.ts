@@ -312,7 +312,17 @@ export const MuninnSearchSchema = z.object({
   explain: z
     .boolean()
     .nullish()
-    .describe("Include bm25, keyBoost and recencyFactor per result"),
+    .describe("Include bm25, keyBoost, recencyFactor and importanceBoost per result"),
+  importanceWeight: z
+    .number()
+    .min(0, "importanceWeight must be non-negative")
+    .nullish()
+    .describe("Importance boost weight (default 0.15)"),
+  importance_weight: z
+    .number()
+    .min(0, "importanceWeight must be non-negative")
+    .nullish()
+    .describe("Importance boost weight (default 0.15, snake_case)"),
 });
 
 export type MuninnSearchInput = z.infer<typeof MuninnSearchSchema>;
@@ -1445,6 +1455,8 @@ const NUMERIC_ARG_KEYS = new Set([
   "recencyHalfLifeDays",
   "recency_half_life_days",
   "importance",
+  "importanceWeight",
+  "importance_weight",
 ]);
 
 const BOOLEAN_ARG_KEYS = new Set([
@@ -1558,6 +1570,12 @@ export function normalizeArgs(
     normalized.recencyHalfLifeDays === undefined
   ) {
     normalized.recencyHalfLifeDays = normalized.recency_half_life_days;
+  }
+  if (
+    normalized.importance_weight !== undefined &&
+    normalized.importanceWeight === undefined
+  ) {
+    normalized.importanceWeight = normalized.importance_weight;
   }
   if (
     normalized.tsconfig !== undefined &&
