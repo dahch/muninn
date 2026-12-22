@@ -8,7 +8,9 @@ import {
   SESSION_BRIEF_BUDGET_RULE,
   readSessionBrief,
   resolveSessionBriefBudget,
+  type Entity,
   type SessionBriefBudget,
+  type SymbolInput,
 } from "../service/memory-service.js";
 import { startMcpServer } from "../mcp/server.js";
 import { initializeProjectMemory } from "../service/project-init.js";
@@ -91,6 +93,32 @@ function splitListOption(value: string | undefined): string[] {
     .filter(Boolean);
 }
 
+function parseSymbolsOption(
+  value: string | undefined
+): Array<SymbolInput | string> | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch (err) {
+      throw new Error(
+        `--symbols JSON is invalid: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    if (Array.isArray(parsed)) {
+      return parsed as Array<SymbolInput | string>;
+    }
+    if (parsed && typeof parsed === "object") {
+      return [parsed as SymbolInput];
+    }
+    throw new Error("--symbols JSON must be an array or object");
+  }
+  return splitListOption(trimmed);
+}
+
 function parseStoredTags(raw: string | null | undefined): string[] {
   if (!raw) return [];
   try {
@@ -167,7 +195,10 @@ Usage:
   muninn memory init [--db <path>] [--project <path>]
   muninn memory save --category <cat> --title <t> --content <c>
         [--key <k>] [--supersedes <k>] [--scope project|global]
-        [--agent <name>] [--session <id>] [--tags a,b] [--files a,b] [--json]
+        [--symbols a,b|<json>] [--agent <name>] [--session <id>]
+        [--tags a,b] [--files a,b] [--json]
+  muninn memory entity prune [--unknown] [--dry-run] [--json]
+  muninn memory entity list [--orphans] [--json]
   muninn memory list [--key <k>] [--category <cat>] [--history <k>]
         [--scope project|global|all] [--limit <n>] [--as-of <date>] [--json]
   muninn memory diff <key> [--from <id|vN>] [--to <id|vN>]
@@ -201,6 +232,12 @@ Subcommands:
            complete brief past the 20,000-character numeric ceiling)
   handoff  Save, read, search, list history or close the session handoff
   dedup    Mark redundant observations superseded (seeded copies, identical bodies)
+  entity   Inspect or prune ghost entities (placeholder file_path outside the graph)
+
+Symbols accept \`{ name, filePath, type }\` objects (JSON on the CLI), \`file::name\`
+strings such as \`src/pwa.js::registerPwa\`, or file paths. A bare name is accepted
+only when it resolves to exactly one indexed symbol; otherwise the save fails
+without writing the observation or its links.
 
 A key is unique among active entries of the same category in a project. Writing a
 second active entry with the same key without --supersedes is rejected; use
@@ -241,6 +278,129 @@ export async function handleMemoryCommand(
     subcommand === "-h"
   ) {
     printMemoryUsage();
+    return;
+  }
+
+  if (subcommand === "entity" || subcommand === "entities") {
+    const action =
+      positionals?.[0] ??
+      (typeof args._positional === "string" &&
+      args._positional !== subcommand
+        ? args._positional
+        : undefined);
+    const normalizedAction = action?.trim();
+    if (
+      !normalizedAction ||
+      normalizedAction === "help" ||
+      args["--help"] ||
+      args["-h"]
+    ) {
+      printMemoryUsage();
+      return;
+    }
+    if (normalizedAction === "prune") {
+      const service = new MemoryService({ dbPath, projectRoot });
+      try {
+        const report = service.pruneGhostEntities({
+          dryRun: Boolean(args["--dry-run"]),
+        });
+        if (args["--json"]) {
+          console.log(JSON.stringify(report, null, 2));
+          return;
+        }
+        if (report.matched === 0) {
+          console.log(chalk.green("✔ No ghost entities found."));
+          return;
+        }
+        const linkCount = report.dryRun
+          ? report.entities.reduce((sum, entity) => sum + entity.observation_links, 0)
+          : report.observationLinksDeleted;
+        const dependencyCount = report.dryRun
+          ? report.entities.reduce((sum, entity) => sum + entity.dependency_links, 0)
+          : report.dependencyLinksDeleted;
+        const summary = `${
+          report.dryRun ? "Would prune" : "Pruned"
+        } ${plural(report.matched, "ghost entity", "ghost entities")} (${plural(
+          linkCount,
+          "observation link"
+        )}, ${plural(dependencyCount, "dependency link")})`;
+        console.log(
+          report.dryRun ? chalk.yellow(summary) : chalk.green(`✔ ${summary}`)
+        );
+        for (const entity of report.entities.slice(0, 50)) {
+          console.log(
+            chalk.dim(
+              `  - ${entity.identifier} [${entity.entity_type}] file_path=${entity.file_path ?? "NULL"} id=${entity.id} links=${entity.observation_links}`
+            )
+          );
+        }
+        if (report.entities.length > 50) {
+          console.log(chalk.dim(`  … ${report.entities.length - 50} more`));
+        }
+        if (report.dryRun) {
+          console.log(chalk.dim("  Dry run: nothing was written."));
+        }
+      } catch (err: unknown) {
+        console.error(
+          chalk.red(`Error: ${err instanceof Error ? err.message : String(err)}`)
+        );
+        process.exitCode = 1;
+      } finally {
+        service.close?.();
+      }
+      return;
+    }
+    if (normalizedAction === "list") {
+      const service = new MemoryService({ dbPath, projectRoot });
+      try {
+        const orphans = Boolean(args["--orphans"] || args["--unknown"]);
+        const entries = orphans
+          ? service.findGhostEntities()
+          : service.db
+              .prepare<[string], Entity>(
+                `SELECT id, project_id, entity_type, identifier, file_path
+                 FROM entities
+                 WHERE project_id = ?
+                 ORDER BY identifier ASC, id ASC`
+              )
+              .all(service.currentProject.id);
+        if (args["--json"]) {
+          console.log(JSON.stringify(entries, null, 2));
+          return;
+        }
+        if (entries.length === 0) {
+          console.log(
+            orphans ? "No ghost entities found." : "No entities found."
+          );
+          return;
+        }
+        console.log(
+          chalk.bold(
+            `${orphans ? "Ghost entities" : "Entities"} (${entries.length})`
+          )
+        );
+        for (const entry of entries) {
+          const links =
+            "observation_links" in entry
+              ? ` links=${entry.observation_links}`
+              : "";
+          console.log(
+            `  ${entry.identifier} [${entry.entity_type}] file_path=${entry.file_path ?? "NULL"} id=${entry.id}${links}`
+          );
+        }
+      } catch (err: unknown) {
+        console.error(
+          chalk.red(`Error: ${err instanceof Error ? err.message : String(err)}`)
+        );
+        process.exitCode = 1;
+      } finally {
+        service.close?.();
+      }
+      return;
+    }
+    console.error(chalk.red(`Unknown entity subcommand: ${normalizedAction}`));
+    printMemoryUsage();
+    process.exitCode = 1;
     return;
   }
 
@@ -310,6 +470,7 @@ export async function handleMemoryCommand(
         "--key",
         "--supersedes",
         "--scope",
+        "--symbols",
         "--agent",
         "--session",
         "--tags",
@@ -337,6 +498,7 @@ export async function handleMemoryCommand(
         topicKey: key ?? null,
         supersedes: supersedes ?? null,
         scope,
+        symbols: parseSymbolsOption(stringOption(args, "--symbols")),
         agent: stringOption(args, "--agent"),
         sessionId: stringOption(args, "--session"),
         tags: splitListOption(stringOption(args, "--tags")),

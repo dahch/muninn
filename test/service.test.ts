@@ -918,7 +918,7 @@ describe("Muninn MemoryService & Persistence Engine", () => {
             category: "discovery",
             title: `Bulk Obs ${i}`,
             content: `Bulk content ${i}`,
-            symbols: [`bulk-sym-${i}`],
+            symbols: [`src/bulk.ts::bulk-sym-${i}`],
           });
           obsIds.push(obs.id);
         }
@@ -928,8 +928,8 @@ describe("Muninn MemoryService & Persistence Engine", () => {
 
       const entityMap = (service as any)._fetchEntitiesForObservations(obsIds);
       expect(entityMap.size).toBe(505);
-      expect(entityMap.get(obsIds[0])?.[0].identifier).toBe("bulk-sym-0");
-      expect(entityMap.get(obsIds[504])?.[0].identifier).toBe("bulk-sym-504");
+      expect(entityMap.get(obsIds[0])?.[0].identifier).toBe("src/bulk.ts::bulk-sym-0");
+      expect(entityMap.get(obsIds[504])?.[0].identifier).toBe("src/bulk.ts::bulk-sym-504");
     });
 
     it("supports snake_case project_id and topic_key filters", () => {

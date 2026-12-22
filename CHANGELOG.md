@@ -2,6 +2,41 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Ghost entity maintenance.** `muninn memory entity prune [--unknown] [--dry-run] [--json]` removes
+  entities whose `file_path` is `unknown`, empty or NULL and that have no counterpart in the indexed
+  code graph (`code_symbols.qualified_name` or `code_files.path`), atomically deleting their
+  `observation_entities` and `entity_dependencies` links. It is idempotent, `--dry-run` lists the
+  candidates without writing anything, and `--json` reports `matched`, `deleted`,
+  `observationLinksDeleted`, `dependencyLinksDeleted` and each entity's id/identifier/type/file_path
+  and link counts. Entities with a concrete `file_path` and placeholder-path entities whose identifier
+  exists in the indexed graph are preserved. `muninn memory entity list [--orphans] [--json]` inspects
+  all project entities or only ghost candidates. `muninn doctor` reports ghost entities as
+  `ghost_entity` issues with their identifiers/ids (`ghosts` in `--json`, one warning per ghost, and a
+  `Ghost entities` text section) plus the `muninn memory entity prune` hint; ghosts are warnings with
+  exit code 0, like configuration and graph warnings, because they are removable derived-link clutter
+  rather than broken supersession chains (which keep exit 1).
+- **`muninn memory save --symbols`.** CLI saves accept `--symbols` as a comma-separated list or a
+  JSON array/object and use the same strict symbol validation as MCP/library saves.
+
+### Fixed
+
+- **Bare symbol strings could silently create ghost entities.** Saving an observation with bare names
+  such as `["registerPwa","isProductionBuild"]` (MCP `muninn_save`, library `saveObservation` and
+  `linkSymbol`) used to store `module` entities with `file_path='unknown'` and link them to the
+  observation; linking the real symbols afterward left the ghosts behind and `index --full` never
+  removed them. Symbols are now resolved and validated before the write transaction:
+  `{ name, filePath, type }` objects, `file::name` strings (`src/pwa.js::registerPwa`) and file paths
+  remain valid; a bare name (or object without `filePath`) is accepted only when it resolves to
+  exactly one indexed symbol in the code graph (same lookup as `muninn graph`, falling back to one
+  concrete stored entity) and is stored with its canonical `qualified_name`, `file_path` and mapped
+  type. Ambiguous or unknown names fail clearly listing the accepted forms (`{ name, filePath, type }`
+  or `file::name`), writing neither the observation nor any entity/link (CLI exit 1, MCP
+  `isError: true`). Malformed `::` and placeholder `filePath` values are rejected; `normalizeSymbol`
+  remains the pure parser and storage paths use `resolveSymbolForStorage`. `src/agent-rules.ts` now
+  instructs agents to pass `symbols` as objects or `file::name`. No new dependencies.
+
 ## [0.7.0] - 2026-12-21
 
 Muninn 0.7.0 (2026-12-21) makes project memory a queryable, auditable record. Version chains can be inspected and rolled back append-only (`diff`, `revert`), project scope explicitly overrides global scope with a `promote` path, closed handoffs survive and are full-text searchable, search ranking is deterministic and explainable (BM25 + exact topic key + recency), and `--as-of` reconstructs what was believed at any date. `doctor` now audits chain integrity and the code graph resolves more JS/TS call shapes plus Swift/Kotlin functions. No new dependencies.

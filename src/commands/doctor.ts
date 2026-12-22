@@ -19,6 +19,10 @@ import {
   resolveProjectContext,
 } from "../project/identity.js";
 import { checkIndexFreshness, getIndexStatus } from "../graph/index.js";
+import {
+  findGhostEntities,
+  type GhostEntity,
+} from "../service/entity-maintenance.js";
 import { getHooksStatus } from "../setup/hooks-target.js";
 import { getRulesTargetStatus } from "../setup/rules-target.js";
 import {
@@ -40,8 +44,9 @@ Usage:
   muninn doctor [--project <path>] [--json]
 
 Reports the resolved project and portable storage, memory and code-graph counts,
-memory-chain integrity, and the state of every known agent MCP configuration.
-Read-only. Broken supersession chains make the command exit 1.
+memory-chain integrity, ghost entities, and the state of every known agent MCP
+configuration. Read-only. Broken supersession chains make the command exit 1;
+ghost entities are reported as warnings with 'muninn memory entity prune' as the fix.
 `);
 }
 
@@ -344,6 +349,19 @@ function readMemoryIntegrity(dbPath: string): MemoryIntegrityReport | null {
   }
 }
 
+function readGhostEntities(dbPath: string, projectId: string | null): GhostEntity[] {
+  if (!projectId || !fs.existsSync(dbPath)) return [];
+  let db: Database.Database | null = null;
+  try {
+    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    return findGhostEntities(db, projectId);
+  } catch {
+    return [];
+  } finally {
+    db?.close();
+  }
+}
+
 export async function handleDoctorCommand(
   args: Record<string, string | boolean | undefined>
 ): Promise<void> {
@@ -359,6 +377,7 @@ export async function handleDoctorCommand(
   const dbPath = memoryDbPath(context.uid);
   const memory = countMemory(dbPath);
   const integrity = memory.exists ? readMemoryIntegrity(dbPath) : null;
+  const ghosts = memory.exists ? readGhostEntities(dbPath, memory.projectId) : [];
 
   let graph = null as ReturnType<typeof getIndexStatus> | null;
   let freshness = null as ReturnType<typeof checkIndexFreshness> | null;
@@ -499,6 +518,11 @@ export async function handleDoctorCommand(
       );
     }
   }
+  for (const ghost of ghosts) {
+    warnings.push(
+      `Ghost entity: ${ghost.identifier} (${ghost.entity_type}, file_path=${ghost.file_path ?? "NULL"}, id: ${ghost.id}) — run 'muninn memory entity prune' to remove it.`
+    );
+  }
   for (const rules of rulesProbes) {
     if (
       rules.state === "malformed" ||
@@ -518,13 +542,32 @@ export async function handleDoctorCommand(
     );
   }
 
-  // Exit-code convention: doctor stays read-only. Configuration and graph
-  // warnings keep the historical exit code 0, while broken memory supersession
-  // chains fail the command with exit code 1 (like `setup --status` does for
-  // malformed configurations).
+  // Exit-code convention: doctor stays read-only. Configuration, graph and
+  // ghost-entity warnings keep the historical exit code 0 (ghosts are removable
+  // derived-state clutter, not broken memory chains), while broken memory
+  // supersession chains fail the command with exit code 1 (like `setup
+  // --status` does for malformed configurations).
   if (integrity && !integrity.ok) {
     process.exitCode = 1;
   }
+
+  const ghostReport = {
+    ok: ghosts.length === 0,
+    issues: ghosts.map((ghost) => ({
+      type: "ghost_entity",
+      message: `Ghost entity "${ghost.identifier}" (${ghost.entity_type}, file_path=${ghost.file_path ?? "NULL"}) is outside the indexed code graph`,
+      ids: [ghost.id],
+      identifier: ghost.identifier,
+      entityType: ghost.entity_type,
+      filePath: ghost.file_path,
+      observationLinks: ghost.observation_links,
+      dependencyLinks: ghost.dependency_links,
+    })),
+    hint:
+      ghosts.length > 0
+        ? "Run 'muninn memory entity prune' to delete ghost entities."
+        : null,
+  };
 
   if (args["--json"]) {
     console.log(
@@ -542,6 +585,7 @@ export async function handleDoctorCommand(
           storage: { directory: projectStorageDir(context.uid), databasePath: dbPath },
           memory,
           integrity,
+          ghosts: ghostReport,
           graph,
           graphFreshness: freshness,
           agents: probes,
@@ -586,6 +630,27 @@ export async function handleDoctorCommand(
       console.log(`  - [${issue.type}] ${issue.message}`);
       console.log(chalk.dim(`    ids: ${issue.ids.join(", ")}`));
     }
+  }
+
+  console.log("\nGhost entities");
+  if (!memory.exists) {
+    console.log(chalk.dim("  Not checked (no memory database)."));
+  } else if (ghosts.length === 0) {
+    console.log(`  ${chalk.green("OK")} — no ghost entities found.`);
+  } else {
+    console.log(
+      chalk.yellow(
+        `  ${ghosts.length} ghost entity(ies) outside the indexed graph:`
+      )
+    );
+    for (const ghost of ghosts) {
+      console.log(
+        `  - ${ghost.identifier} [${ghost.entity_type}] id: ${ghost.id} file_path: ${ghost.file_path ?? "NULL"} links: ${ghost.observation_links}`
+      );
+    }
+    console.log(
+      chalk.dim("  Run 'muninn memory entity prune' to remove them.")
+    );
   }
 
   console.log("\nCode graph");

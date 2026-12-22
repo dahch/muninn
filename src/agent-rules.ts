@@ -30,7 +30,7 @@ export const MUNINN_RULES_BULLETS: readonly string[] = [
   [
     "- **Save what the session settles** with `muninn_save` (valid category): conventions, decisions, constraints,",
     "  discoveries, costly bugs. Use a stable lowercase dot-namespaced `topicKey` like `style.modules` or",
-    '  `auth.boundary`; `scope` defaults to `project` and is `global` only for cross-project preferences. Add `symbols`/`files`, `agent`/`sessionId`, use `muninn_link_symbol` for one symbol, and search first to avoid duplicate keys.',
+    '  `auth.boundary`; `scope` defaults to `project` and is `global` only for cross-project preferences. Pass `symbols` as `{ name, filePath, type }` or `src/file.ts::name` (bare names resolve only when unique in the indexed graph); add `files`/`agent`/`sessionId`, use `muninn_link_symbol` for one symbol, and search first to avoid duplicate keys.',
   ].join("\n"),
   [
     '- **Supersede explicitly.** If the active key already exists, pass `supersedes: "<key>"`; without it the save',

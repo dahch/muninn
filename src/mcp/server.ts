@@ -161,7 +161,9 @@ export const MuninnSaveSchema = z.object({
     .array(z.union([z.string().trim().min(1), SymbolSchema]))
     .max(500, "Symbols array cannot exceed 500 items")
     .nullish()
-    .describe("Optional symbols or code entities linked to this observation"),
+    .describe(
+      "Optional symbols linked to this observation: { name, filePath, type } objects, 'file::name' strings, file paths, or bare names that resolve to exactly one indexed symbol"
+    ),
   agent: z
     .string()
     .trim()
@@ -387,7 +389,9 @@ export const MuninnLinkSymbolSchema = z.object({
     .describe("ID of the observation to link the symbol to"),
   symbol: z
     .union([z.string().trim().min(1, "Symbol is required"), SymbolSchema])
-    .describe("Symbol string (e.g. 'src/app.ts::run') or SymbolInput object"),
+    .describe(
+      "Symbol as { name, filePath, type }, 'src/app.ts::run', a file path, or a bare name that resolves to exactly one indexed symbol"
+    ),
 });
 
 export type MuninnLinkSymbolInput = z.infer<typeof MuninnLinkSymbolSchema>;
