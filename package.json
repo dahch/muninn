@@ -50,6 +50,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
+    "bench:retrieval": "node bench/memory-retrieval/run.mjs",
     "prepublishOnly": "npm run build && npm run test && npm run typecheck"
   },
   "dependencies": {
