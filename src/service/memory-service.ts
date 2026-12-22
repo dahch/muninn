@@ -97,6 +97,7 @@ export const VALID_CATEGORIES: ReadonlyArray<ObservationCategory> = [
   "discovery",
   "bugfix",
   "architecture",
+  "note",
 ] as const;
 
 export const VALID_ENTITY_TYPES: ReadonlyArray<EntityType> = [

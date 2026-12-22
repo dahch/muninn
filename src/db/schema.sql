@@ -1,5 +1,5 @@
 -- Muninn Engine Database Schema
--- Version 7 (user_version = 7)
+-- Version 8 (user_version = 8)
 
 -- Projects table
 CREATE TABLE IF NOT EXISTS projects (
@@ -23,7 +23,7 @@ CREATE INDEX IF NOT EXISTS idx_projects_root_path ON projects(root_path);
 CREATE TABLE IF NOT EXISTS observations (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL,
-  category TEXT CHECK(category IN ('decision', 'convention', 'discovery', 'bugfix', 'architecture')) NOT NULL,
+  category TEXT CHECK(category IN ('decision', 'convention', 'discovery', 'bugfix', 'architecture', 'note')) NOT NULL,
   title TEXT NOT NULL,
   content TEXT NOT NULL,
   topic_key TEXT,

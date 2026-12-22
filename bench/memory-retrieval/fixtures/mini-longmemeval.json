@@ -1,0 +1,181 @@
+[
+  {
+    "question_id": "mini-color",
+    "question": "What is my favorite color?",
+    "answer": "cerulean blue",
+    "haystack_session_ids": [
+      "s-alpha-1",
+      "s-beta-2",
+      "s-gamma-3",
+      "s-delta-4"
+    ],
+    "haystack_sessions": [
+      [
+        {
+          "role": "user",
+          "content": "My favorite color is cerulean blue."
+        },
+        {
+          "role": "assistant",
+          "content": "I will remember that your favorite color is cerulean blue."
+        }
+      ],
+      [
+        {
+          "role": "user",
+          "content": "I adopted a beagle named Biscuit last spring."
+        },
+        {
+          "role": "assistant",
+          "content": "Biscuit sounds like a wonderful beagle."
+        }
+      ],
+      [
+        {
+          "role": "user",
+          "content": "My sister lives in Lisbon near the river."
+        },
+        {
+          "role": "assistant",
+          "content": "Lisbon is a lovely city for your sister."
+        }
+      ],
+      [
+        {
+          "role": "user",
+          "content": "I planted tomato seedlings on the sunny balcony."
+        },
+        {
+          "role": "assistant",
+          "content": "Tomatoes love a sunny balcony."
+        }
+      ]
+    ],
+    "answer_session_ids": [
+      "s-alpha-1"
+    ]
+  },
+  {
+    "question_id": "mini-beagle",
+    "question": "What is the name of the beagle I adopted?",
+    "answer": "Biscuit",
+    "haystack_session_ids": [
+      "s-alpha-1",
+      "s-beta-2",
+      "s-gamma-3",
+      "s-delta-4",
+      "s-epsilon-5"
+    ],
+    "haystack_sessions": [
+      [
+        {
+          "role": "user",
+          "content": "My favorite color is cerulean blue."
+        },
+        {
+          "role": "assistant",
+          "content": "I will remember that your favorite color is cerulean blue."
+        }
+      ],
+      [
+        {
+          "role": "user",
+          "content": "I adopted a beagle named Biscuit last spring."
+        },
+        {
+          "role": "assistant",
+          "content": "Biscuit sounds like a wonderful beagle."
+        }
+      ],
+      [
+        {
+          "role": "user",
+          "content": "My sister lives in Lisbon near the river."
+        },
+        {
+          "role": "assistant",
+          "content": "Lisbon is a lovely city for your sister."
+        }
+      ],
+      [
+        {
+          "role": "user",
+          "content": "I planted tomato seedlings on the sunny balcony."
+        },
+        {
+          "role": "assistant",
+          "content": "Tomatoes love a sunny balcony."
+        }
+      ],
+      [
+        {
+          "role": "user",
+          "content": "My passport number is XK-44219 and it expires in May."
+        },
+        {
+          "role": "assistant",
+          "content": "Noted your passport expiry in May."
+        }
+      ]
+    ],
+    "answer_session_ids": [
+      "s-beta-2"
+    ]
+  },
+  {
+    "question_id": "mini-sister",
+    "question": "Where does my sister live?",
+    "answer": "Lisbon",
+    "haystack_session_ids": [
+      "s-gamma-3",
+      "s-delta-4",
+      "s-epsilon-5",
+      "s-alpha-1"
+    ],
+    "haystack_sessions": [
+      [
+        {
+          "role": "user",
+          "content": "My sister lives in Lisbon near the river."
+        },
+        {
+          "role": "assistant",
+          "content": "Lisbon is a lovely city for your sister."
+        }
+      ],
+      [
+        {
+          "role": "user",
+          "content": "I planted tomato seedlings on the sunny balcony."
+        },
+        {
+          "role": "assistant",
+          "content": "Tomatoes love a sunny balcony."
+        }
+      ],
+      [
+        {
+          "role": "user",
+          "content": "My passport number is XK-44219 and it expires in May."
+        },
+        {
+          "role": "assistant",
+          "content": "Noted your passport expiry in May."
+        }
+      ],
+      [
+        {
+          "role": "user",
+          "content": "My favorite color is cerulean blue."
+        },
+        {
+          "role": "assistant",
+          "content": "I will remember that your favorite color is cerulean blue."
+        }
+      ]
+    ],
+    "answer_session_ids": [
+      "s-gamma-3"
+    ]
+  }
+]

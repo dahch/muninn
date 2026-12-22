@@ -936,7 +936,7 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
   muninn_save: {
     name: "muninn_save",
     description:
-      "Save a decision, convention, discovery, bugfix or architecture note; supersede an active key without deleting its history.",
+      "Save an observation (decision, convention, discovery, bugfix, architecture or note); supersede an active key without deleting its history.",
     schema: MuninnSaveSchema,
     handler: (service, input) => service.saveObservation(input),
   },

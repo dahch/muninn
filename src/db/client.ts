@@ -23,7 +23,8 @@ export type ObservationCategory =
   | "convention"
   | "discovery"
   | "bugfix"
-  | "architecture";
+  | "architecture"
+  | "note";
 
 export interface Project {
   id: string;
@@ -125,7 +126,7 @@ export interface EnsureProjectOptions {
 }
 
 export const SCHEMA_SQL = `-- Muninn Engine Database Schema
--- Version 7 (user_version = 7)
+-- Version 8 (user_version = 8)
 
 -- Projects table
 CREATE TABLE IF NOT EXISTS projects (
@@ -149,7 +150,7 @@ CREATE INDEX IF NOT EXISTS idx_projects_root_path ON projects(root_path);
 CREATE TABLE IF NOT EXISTS observations (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL,
-  category TEXT CHECK(category IN ('decision', 'convention', 'discovery', 'bugfix', 'architecture')) NOT NULL,
+  category TEXT CHECK(category IN ('decision', 'convention', 'discovery', 'bugfix', 'architecture', 'note')) NOT NULL,
   title TEXT NOT NULL,
   content TEXT NOT NULL,
   topic_key TEXT,
@@ -588,7 +589,7 @@ export function getDatabase(
 }
 
 /** Current schema version tracked in `PRAGMA user_version`. */
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 function tableColumns(db: Database.Database, table: string): Set<string> {
   const rows = db
@@ -609,213 +610,333 @@ export function migrateDatabase(db: Database.Database): number {
   const current = Number(db.pragma("user_version", { simple: true }) ?? 0);
   if (current >= SCHEMA_VERSION) return current;
 
-  db.transaction(() => {
-    // v1 → v2: decision supersession columns (idempotent for very old databases).
-    const observationColumns = tableColumns(db, "observations");
-    if (!observationColumns.has("status")) {
-      db.exec(
-        "ALTER TABLE observations ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'superseded'))"
-      );
-    }
-    if (!observationColumns.has("superseded_by")) {
-      db.exec("ALTER TABLE observations ADD COLUMN superseded_by TEXT");
-    }
-
-    // v1 → v2: portable project identity.
-    const projectColumns = tableColumns(db, "projects");
-    const additions: Array<[string, string]> = [
-      ["uid", "TEXT"],
-      ["git_remotes", "TEXT"],
-      ["kind", "TEXT DEFAULT 'directory'"],
-      ["aliases", "TEXT"],
-      ["last_seen_at", "DATETIME"],
-    ];
-    for (const [column, type] of additions) {
-      if (!projectColumns.has(column)) {
-        db.exec(`ALTER TABLE projects ADD COLUMN ${column} ${type}`);
-      }
-    }
-    db.exec(
-      "CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_uid ON projects(uid) WHERE uid IS NOT NULL"
-    );
-
-    const unbackfilled = db
-      .prepare<[], { id: string }>("SELECT id FROM projects WHERE uid IS NULL")
-      .all();
-    if (unbackfilled.length > 0) {
-      const update = db.prepare("UPDATE projects SET uid = ? WHERE id = ?");
-      for (const row of unbackfilled) {
-        const digest = crypto
-          .createHash("sha256")
-          .update(`legacy:${row.id}`)
-          .digest("hex")
-          .slice(0, 20);
-        update.run(`p-${digest}`, row.id);
-      }
-    }
-    db.exec(
-      "UPDATE projects SET last_seen_at = COALESCE(last_seen_at, created_at) WHERE last_seen_at IS NULL"
-    );
-
-    // v2 → v3: observation provenance/applicability. The handoffs table and its
-    // FTS index are created by `schema.sql` (`CREATE TABLE IF NOT EXISTS`), so
-    // this step only backfills the columns of an older `observations` table.
-    const v3ObservationColumns = tableColumns(db, "observations");
-    const observationAdditions: Array<[string, string]> = [
-      ["scope", "TEXT DEFAULT 'project'"],
-      ["agent", "TEXT"],
-      ["session_id", "TEXT"],
-      ["tags", "TEXT"],
-      ["files", "TEXT"],
-    ];
-    for (const [column, type] of observationAdditions) {
-      if (!v3ObservationColumns.has(column)) {
-        db.exec(`ALTER TABLE observations ADD COLUMN ${column} ${type}`);
-      }
-    }
-    db.exec(
-      "UPDATE observations SET scope = 'project' WHERE scope IS NULL"
-    );
-
-    // v4 → v5: lexical index v2. SQLite cannot change a tokenizer in place, so a
-    // table whose stored SQL predates the change is dropped and rebuilt. Both a
-    // fresh schema.sql and a migrated database end with the same table shape.
-    const ftsTableSql = (name: string): string | null => {
-      const row = db
-        .prepare<[string], { sql: string | null }>(
-          "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?"
-        )
-        .get(name);
-      return row?.sql ?? null;
-    };
-
-    const observationsFtsSql = ftsTableSql("observations_fts");
-    if (observationsFtsSql === null || !observationsFtsSql.includes("porter")) {
-      db.exec(`
-        DROP TRIGGER IF EXISTS obs_ai;
-        DROP TRIGGER IF EXISTS obs_ad;
-        DROP TRIGGER IF EXISTS obs_au;
-        DROP TABLE IF EXISTS observations_fts;
-        CREATE VIRTUAL TABLE observations_fts USING fts5(
-          title,
-          content,
-          topic_key,
-          content='observations',
-          content_rowid='rowid',
-          tokenize='porter unicode61 remove_diacritics 2'
-        );
-        CREATE TRIGGER obs_ai AFTER INSERT ON observations BEGIN
-          INSERT INTO observations_fts(rowid, title, content, topic_key)
-          VALUES (new.rowid, new.title, new.content, new.topic_key);
-        END;
-        CREATE TRIGGER obs_ad AFTER DELETE ON observations BEGIN
-          INSERT INTO observations_fts(observations_fts, rowid, title, content, topic_key)
-          VALUES ('delete', old.rowid, old.title, old.content, old.topic_key);
-        END;
-        CREATE TRIGGER obs_au AFTER UPDATE ON observations BEGIN
-          INSERT INTO observations_fts(observations_fts, rowid, title, content, topic_key)
-          VALUES ('delete', old.rowid, old.title, old.content, old.topic_key);
-          INSERT INTO observations_fts(rowid, title, content, topic_key)
-          VALUES (new.rowid, new.title, new.content, new.topic_key);
-        END;
-      `);
-      db.exec("INSERT INTO observations_fts(observations_fts) VALUES('rebuild')");
-    }
-
-    // Trigram recovery is created by schema.sql for both paths; the rebuild makes
-    // it consistent with rows an earlier version wrote without the trigger.
-    if (ftsTableSql("observations_trigram") !== null) {
-      db.exec(
-        "INSERT INTO observations_trigram(observations_trigram) VALUES('rebuild')"
-      );
-    }
-
-    // v5 → v6: append-only supersession. Existing rows keep their status; the
-    // new column only records the predecessor of a row created by an explicit
-    // supersession, so no backfill is required and legacy rows stay current.
-    if (!tableColumns(db, "observations").has("supersedes")) {
-      db.exec("ALTER TABLE observations ADD COLUMN supersedes TEXT");
-    }
-    db.exec(
-      "CREATE INDEX IF NOT EXISTS idx_observations_topic_status ON observations(project_id, category, topic_key, status)"
-    );
-
-    if (!tableColumns(db, "code_symbols").has("search_tokens")) {
-      db.exec("ALTER TABLE code_symbols ADD COLUMN search_tokens TEXT DEFAULT ''");
-    }
-    if (!tableColumns(db, "code_files").has("ctime_ms")) {
-      db.exec("ALTER TABLE code_files ADD COLUMN ctime_ms INTEGER");
-    }
-    const symbolsFtsSql = ftsTableSql("code_symbols_fts");
-    const rebuildSymbols =
-      symbolsFtsSql === null || !symbolsFtsSql.includes("search_tokens");
-    if (rebuildSymbols) {
-      // Drop the old triggers and index first: a backfill UPDATE must not emit
-      // FTS "delete" commands against an index that is being replaced, because a
-      // mismatched delete is reported as SQLITE_CORRUPT_VTAB.
-      db.exec(`
-        DROP TRIGGER IF EXISTS code_symbols_ai;
-        DROP TRIGGER IF EXISTS code_symbols_ad;
-        DROP TRIGGER IF EXISTS code_symbols_au;
-        DROP TABLE IF EXISTS code_symbols_fts;
-      `);
-    }
-
-    // Backfill subword tokens for symbols an earlier version indexed.
-    const untokenized = db
-      .prepare<[], { id: string; name: string; qualified_name: string }>(
-        "SELECT id, name, qualified_name FROM code_symbols WHERE search_tokens IS NULL OR search_tokens = ''"
+  // SQLite cannot alter a CHECK constraint in place. The v8 step rebuilds
+  // `observations`; dropping the parent table with foreign_keys ON would cascade
+  // into observation_entities, so enforcement is disabled around the migration
+  // and verified again before the connection is handed back.
+  const observationsTableSql =
+    db
+      .prepare<[string], { sql: string | null }>(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?"
       )
-      .all();
-    if (untokenized.length > 0) {
-      const updateTokens = db.prepare(
-        "UPDATE code_symbols SET search_tokens = ? WHERE id = ?"
+      .get("observations")?.sql ?? "";
+  const needsObservationsRebuild = !/['"]note['"]/.test(observationsTableSql);
+  if (needsObservationsRebuild) {
+    db.pragma("foreign_keys = OFF");
+  }
+
+  let migrated = false;
+  try {
+    db.transaction(() => {
+      // v1 → v2: decision supersession columns (idempotent for very old databases).
+      const observationColumns = tableColumns(db, "observations");
+      if (!observationColumns.has("status")) {
+        db.exec(
+          "ALTER TABLE observations ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'superseded'))"
+        );
+      }
+      if (!observationColumns.has("superseded_by")) {
+        db.exec("ALTER TABLE observations ADD COLUMN superseded_by TEXT");
+      }
+
+      // v1 → v2: portable project identity.
+      const projectColumns = tableColumns(db, "projects");
+      const additions: Array<[string, string]> = [
+        ["uid", "TEXT"],
+        ["git_remotes", "TEXT"],
+        ["kind", "TEXT DEFAULT 'directory'"],
+        ["aliases", "TEXT"],
+        ["last_seen_at", "DATETIME"],
+      ];
+      for (const [column, type] of additions) {
+        if (!projectColumns.has(column)) {
+          db.exec(`ALTER TABLE projects ADD COLUMN ${column} ${type}`);
+        }
+      }
+      db.exec(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_uid ON projects(uid) WHERE uid IS NOT NULL"
       );
-      for (const row of untokenized) {
-        updateTokens.run(
-          symbolSearchTokens(row.name, row.qualified_name),
-          row.id
+
+      const unbackfilled = db
+        .prepare<[], { id: string }>("SELECT id FROM projects WHERE uid IS NULL")
+        .all();
+      if (unbackfilled.length > 0) {
+        const update = db.prepare("UPDATE projects SET uid = ? WHERE id = ?");
+        for (const row of unbackfilled) {
+          const digest = crypto
+            .createHash("sha256")
+            .update(`legacy:${row.id}`)
+            .digest("hex")
+            .slice(0, 20);
+          update.run(`p-${digest}`, row.id);
+        }
+      }
+      db.exec(
+        "UPDATE projects SET last_seen_at = COALESCE(last_seen_at, created_at) WHERE last_seen_at IS NULL"
+      );
+
+      // v2 → v3: observation provenance/applicability. The handoffs table and its
+      // FTS index are created by `schema.sql` (`CREATE TABLE IF NOT EXISTS`), so
+      // this step only backfills the columns of an older `observations` table.
+      const v3ObservationColumns = tableColumns(db, "observations");
+      const observationAdditions: Array<[string, string]> = [
+        ["scope", "TEXT DEFAULT 'project'"],
+        ["agent", "TEXT"],
+        ["session_id", "TEXT"],
+        ["tags", "TEXT"],
+        ["files", "TEXT"],
+      ];
+      for (const [column, type] of observationAdditions) {
+        if (!v3ObservationColumns.has(column)) {
+          db.exec(`ALTER TABLE observations ADD COLUMN ${column} ${type}`);
+        }
+      }
+      db.exec(
+        "UPDATE observations SET scope = 'project' WHERE scope IS NULL"
+      );
+
+      // v4 → v5: lexical index v2. SQLite cannot change a tokenizer in place, so a
+      // table whose stored SQL predates the change is dropped and rebuilt. Both a
+      // fresh schema.sql and a migrated database end with the same table shape.
+      const ftsTableSql = (name: string): string | null => {
+        const row = db
+          .prepare<[string], { sql: string | null }>(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?"
+          )
+          .get(name);
+        return row?.sql ?? null;
+      };
+
+      const observationsFtsSql = ftsTableSql("observations_fts");
+      if (observationsFtsSql === null || !observationsFtsSql.includes("porter")) {
+        db.exec(`
+          DROP TRIGGER IF EXISTS obs_ai;
+          DROP TRIGGER IF EXISTS obs_ad;
+          DROP TRIGGER IF EXISTS obs_au;
+          DROP TABLE IF EXISTS observations_fts;
+          CREATE VIRTUAL TABLE observations_fts USING fts5(
+            title,
+            content,
+            topic_key,
+            content='observations',
+            content_rowid='rowid',
+            tokenize='porter unicode61 remove_diacritics 2'
+          );
+          CREATE TRIGGER obs_ai AFTER INSERT ON observations BEGIN
+            INSERT INTO observations_fts(rowid, title, content, topic_key)
+            VALUES (new.rowid, new.title, new.content, new.topic_key);
+          END;
+          CREATE TRIGGER obs_ad AFTER DELETE ON observations BEGIN
+            INSERT INTO observations_fts(observations_fts, rowid, title, content, topic_key)
+            VALUES ('delete', old.rowid, old.title, old.content, old.topic_key);
+          END;
+          CREATE TRIGGER obs_au AFTER UPDATE ON observations BEGIN
+            INSERT INTO observations_fts(observations_fts, rowid, title, content, topic_key)
+            VALUES ('delete', old.rowid, old.title, old.content, old.topic_key);
+            INSERT INTO observations_fts(rowid, title, content, topic_key)
+            VALUES (new.rowid, new.title, new.content, new.topic_key);
+          END;
+        `);
+        db.exec("INSERT INTO observations_fts(observations_fts) VALUES('rebuild')");
+      }
+
+      // Trigram recovery is created by schema.sql for both paths; the rebuild makes
+      // it consistent with rows an earlier version wrote without the trigger.
+      if (ftsTableSql("observations_trigram") !== null) {
+        db.exec(
+          "INSERT INTO observations_trigram(observations_trigram) VALUES('rebuild')"
+        );
+      }
+
+      // v5 → v6: append-only supersession. Existing rows keep their status; the
+      // new column only records the predecessor of a row created by an explicit
+      // supersession, so no backfill is required and legacy rows stay current.
+      if (!tableColumns(db, "observations").has("supersedes")) {
+        db.exec("ALTER TABLE observations ADD COLUMN supersedes TEXT");
+      }
+      db.exec(
+        "CREATE INDEX IF NOT EXISTS idx_observations_topic_status ON observations(project_id, category, topic_key, status)"
+      );
+
+      if (!tableColumns(db, "code_symbols").has("search_tokens")) {
+        db.exec("ALTER TABLE code_symbols ADD COLUMN search_tokens TEXT DEFAULT ''");
+      }
+      if (!tableColumns(db, "code_files").has("ctime_ms")) {
+        db.exec("ALTER TABLE code_files ADD COLUMN ctime_ms INTEGER");
+      }
+      const symbolsFtsSql = ftsTableSql("code_symbols_fts");
+      const rebuildSymbols =
+        symbolsFtsSql === null || !symbolsFtsSql.includes("search_tokens");
+      if (rebuildSymbols) {
+        // Drop the old triggers and index first: a backfill UPDATE must not emit
+        // FTS "delete" commands against an index that is being replaced, because a
+        // mismatched delete is reported as SQLITE_CORRUPT_VTAB.
+        db.exec(`
+          DROP TRIGGER IF EXISTS code_symbols_ai;
+          DROP TRIGGER IF EXISTS code_symbols_ad;
+          DROP TRIGGER IF EXISTS code_symbols_au;
+          DROP TABLE IF EXISTS code_symbols_fts;
+        `);
+      }
+
+      // Backfill subword tokens for symbols an earlier version indexed.
+      const untokenized = db
+        .prepare<[], { id: string; name: string; qualified_name: string }>(
+          "SELECT id, name, qualified_name FROM code_symbols WHERE search_tokens IS NULL OR search_tokens = ''"
+        )
+        .all();
+      if (untokenized.length > 0) {
+        const updateTokens = db.prepare(
+          "UPDATE code_symbols SET search_tokens = ? WHERE id = ?"
+        );
+        for (const row of untokenized) {
+          updateTokens.run(
+            symbolSearchTokens(row.name, row.qualified_name),
+            row.id
+          );
+        }
+      }
+
+      if (rebuildSymbols) {
+        db.exec(`
+          CREATE VIRTUAL TABLE code_symbols_fts USING fts5(
+            name,
+            qualified_name,
+            signature,
+            doc,
+            search_tokens,
+            content='code_symbols',
+            content_rowid='rowid',
+            tokenize='porter unicode61 remove_diacritics 2'
+          );
+          CREATE TRIGGER code_symbols_ai AFTER INSERT ON code_symbols BEGIN
+            INSERT INTO code_symbols_fts(rowid, name, qualified_name, signature, doc, search_tokens)
+            VALUES (new.rowid, new.name, new.qualified_name, new.signature, new.doc, new.search_tokens);
+          END;
+          CREATE TRIGGER code_symbols_ad AFTER DELETE ON code_symbols BEGIN
+            INSERT INTO code_symbols_fts(code_symbols_fts, rowid, name, qualified_name, signature, doc, search_tokens)
+            VALUES ('delete', old.rowid, old.name, old.qualified_name, old.signature, old.doc, old.search_tokens);
+          END;
+          CREATE TRIGGER code_symbols_au AFTER UPDATE ON code_symbols BEGIN
+            INSERT INTO code_symbols_fts(code_symbols_fts, rowid, name, qualified_name, signature, doc, search_tokens)
+            VALUES ('delete', old.rowid, old.name, old.qualified_name, old.signature, old.doc, old.search_tokens);
+            INSERT INTO code_symbols_fts(rowid, name, qualified_name, signature, doc, search_tokens)
+            VALUES (new.rowid, new.name, new.qualified_name, new.signature, new.doc, new.search_tokens);
+          END;
+        `);
+        db.exec("INSERT INTO code_symbols_fts(code_symbols_fts) VALUES('rebuild')");
+      }
+
+      // v6 → v7: provenance tags for session handoffs, matching observations.
+      if (!tableColumns(db, "handoffs").has("tags")) {
+        db.exec("ALTER TABLE handoffs ADD COLUMN tags TEXT");
+      }
+
+      // v7 → v8: allow the `note` category for raw, free-form observations.
+      // Rebuilding preserves rowids so the external-content FTS tables stay
+      // aligned; the triggers and both indexes are recreated and rebuilt after.
+      const existingObservationsSql = ftsTableSql("observations");
+      if (
+        existingObservationsSql === null ||
+        !/['"]note['"]/.test(existingObservationsSql)
+      ) {
+        const trigramExists = ftsTableSql("observations_trigram") !== null;
+        db.exec(`
+          DROP TRIGGER IF EXISTS obs_ai;
+          DROP TRIGGER IF EXISTS obs_ad;
+          DROP TRIGGER IF EXISTS obs_au;
+          DROP TRIGGER IF EXISTS obs_tri_ai;
+          DROP TRIGGER IF EXISTS obs_tri_ad;
+          DROP TRIGGER IF EXISTS obs_tri_au;
+          CREATE TABLE observations_v8 (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            category TEXT CHECK(category IN ('decision', 'convention', 'discovery', 'bugfix', 'architecture', 'note')) NOT NULL,
+            title TEXT NOT NULL,
+            content TEXT NOT NULL,
+            topic_key TEXT,
+            status TEXT CHECK(status IN ('active', 'superseded')) NOT NULL DEFAULT 'active',
+            superseded_by TEXT,
+            supersedes TEXT,
+            scope TEXT CHECK(scope IN ('project', 'global')) DEFAULT 'project',
+            agent TEXT,
+            session_id TEXT,
+            tags TEXT,
+            files TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+          );
+          INSERT INTO observations_v8 (
+            rowid, id, project_id, category, title, content, topic_key, status,
+            superseded_by, supersedes, scope, agent, session_id, tags, files,
+            created_at, updated_at
+          )
+          SELECT rowid, id, project_id, category, title, content, topic_key, status,
+                 superseded_by, supersedes, scope, agent, session_id, tags, files,
+                 created_at, updated_at
+          FROM observations;
+          DROP TABLE observations;
+          ALTER TABLE observations_v8 RENAME TO observations;
+          CREATE INDEX idx_observations_project_id ON observations(project_id);
+          CREATE INDEX idx_observations_updated_at ON observations(updated_at);
+          CREATE INDEX idx_observations_project_updated ON observations(project_id, updated_at DESC, created_at DESC);
+          CREATE INDEX idx_observations_topic_status ON observations(project_id, category, topic_key, status);
+          CREATE TRIGGER obs_ai AFTER INSERT ON observations BEGIN
+            INSERT INTO observations_fts(rowid, title, content, topic_key)
+            VALUES (new.rowid, new.title, new.content, new.topic_key);
+          END;
+          CREATE TRIGGER obs_ad AFTER DELETE ON observations BEGIN
+            INSERT INTO observations_fts(observations_fts, rowid, title, content, topic_key)
+            VALUES ('delete', old.rowid, old.title, old.content, old.topic_key);
+          END;
+          CREATE TRIGGER obs_au AFTER UPDATE ON observations BEGIN
+            INSERT INTO observations_fts(observations_fts, rowid, title, content, topic_key)
+            VALUES ('delete', old.rowid, old.title, old.content, old.topic_key);
+            INSERT INTO observations_fts(rowid, title, content, topic_key)
+            VALUES (new.rowid, new.title, new.content, new.topic_key);
+          END;
+        `);
+        if (trigramExists) {
+          db.exec(`
+            CREATE TRIGGER obs_tri_ai AFTER INSERT ON observations BEGIN
+              INSERT INTO observations_trigram(rowid, title, content)
+              VALUES (new.rowid, new.title, new.content);
+            END;
+            CREATE TRIGGER obs_tri_ad AFTER DELETE ON observations BEGIN
+              INSERT INTO observations_trigram(observations_trigram, rowid, title, content)
+              VALUES ('delete', old.rowid, old.title, old.content);
+            END;
+            CREATE TRIGGER obs_tri_au AFTER UPDATE ON observations BEGIN
+              INSERT INTO observations_trigram(observations_trigram, rowid, title, content)
+              VALUES ('delete', old.rowid, old.title, old.content);
+              INSERT INTO observations_trigram(rowid, title, content)
+              VALUES (new.rowid, new.title, new.content);
+            END;
+          `);
+        }
+        db.exec("INSERT INTO observations_fts(observations_fts) VALUES('rebuild')");
+        if (trigramExists) {
+          db.exec(
+            "INSERT INTO observations_trigram(observations_trigram) VALUES('rebuild')"
+          );
+        }
+      }
+
+      db.pragma(`user_version = ${SCHEMA_VERSION}`);
+    })();
+    migrated = true;
+  } finally {
+    if (needsObservationsRebuild) {
+      const violations = db.pragma("foreign_key_check") as unknown[];
+      db.pragma("foreign_keys = ON");
+      if (migrated && Array.isArray(violations) && violations.length > 0) {
+        throw new Error(
+          `Foreign key check failed after schema v8 migration (${violations.length} violation(s))`
         );
       }
     }
-
-    if (rebuildSymbols) {
-      db.exec(`
-        CREATE VIRTUAL TABLE code_symbols_fts USING fts5(
-          name,
-          qualified_name,
-          signature,
-          doc,
-          search_tokens,
-          content='code_symbols',
-          content_rowid='rowid',
-          tokenize='porter unicode61 remove_diacritics 2'
-        );
-        CREATE TRIGGER code_symbols_ai AFTER INSERT ON code_symbols BEGIN
-          INSERT INTO code_symbols_fts(rowid, name, qualified_name, signature, doc, search_tokens)
-          VALUES (new.rowid, new.name, new.qualified_name, new.signature, new.doc, new.search_tokens);
-        END;
-        CREATE TRIGGER code_symbols_ad AFTER DELETE ON code_symbols BEGIN
-          INSERT INTO code_symbols_fts(code_symbols_fts, rowid, name, qualified_name, signature, doc, search_tokens)
-          VALUES ('delete', old.rowid, old.name, old.qualified_name, old.signature, old.doc, old.search_tokens);
-        END;
-        CREATE TRIGGER code_symbols_au AFTER UPDATE ON code_symbols BEGIN
-          INSERT INTO code_symbols_fts(code_symbols_fts, rowid, name, qualified_name, signature, doc, search_tokens)
-          VALUES ('delete', old.rowid, old.name, old.qualified_name, old.signature, old.doc, old.search_tokens);
-          INSERT INTO code_symbols_fts(rowid, name, qualified_name, signature, doc, search_tokens)
-          VALUES (new.rowid, new.name, new.qualified_name, new.signature, new.doc, new.search_tokens);
-        END;
-      `);
-      db.exec("INSERT INTO code_symbols_fts(code_symbols_fts) VALUES('rebuild')");
-    }
-
-    // v6 → v7: provenance tags for session handoffs, matching observations.
-    if (!tableColumns(db, "handoffs").has("tags")) {
-      db.exec("ALTER TABLE handoffs ADD COLUMN tags TEXT");
-    }
-
-    db.pragma(`user_version = ${SCHEMA_VERSION}`);
-  })();
+  }
 
   return SCHEMA_VERSION;
 }
