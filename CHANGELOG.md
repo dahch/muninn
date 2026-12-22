@@ -4,6 +4,22 @@
 
 ### Added
 
+- **Automatic session handoffs.** `muninn handoff auto [--transcript <path>] [--dry-run] [--json] [--force]`
+  (also `muninn memory handoff auto`) builds a deterministic handoff without an LLM: the goal comes from
+  the first user message or latest commit, the state from the branch, uncommitted files and the last
+  assistant message (trimmed to 600 characters), next steps from `- [ ]`, `TODO` and `Next steps` patterns,
+  and files from `git status`. `--dry-run` previews without saving, `--json` returns
+  `{ created, id, goal, state, next, files, skipped, reason }`, an active handoff is a no-op unless
+  `--force` supersedes it with a note, and missing transcript plus no Git changes exits 1 with a clear
+  error. Handoffs are stored with agent `muninn-auto` and tag `auto`; schema v7 adds a `tags` column to
+  handoffs (idempotent migration, carried through snapshots). `muninn hook session-end` reads Claude Code
+  hook JSON from stdin (`session_id`, `transcript_path`, `cwd`, `hook_event_name`), parses JSONL
+  user/assistant messages and text blocks while ignoring `tool_result`, runs the auto-handoff and never
+  breaks the session: errors go to `.muninn/hook.log`, success info goes to stderr, and the exit code is
+  always 0. `muninn hooks install --agent claude --auto-handoff` adds the bare `muninn hook session-end`
+  SessionEnd hook idempotently alongside existing hooks and refreshes older variants; `muninn hooks status`
+  reports the auto-handoff hook as `present` or `outdated`, while installs without the flag keep their
+  previous behavior. No new dependencies.
 - **`muninn memory kernel` — budgeted, injectable memory.** `muninn memory kernel [--budget <n>]
   [--project-only] [--stats] [--as-of <YYYY-MM-DD|ISO>] [--json]` prints a compact deterministic
   Markdown kernel ready to paste into a prompt. Its first line is
