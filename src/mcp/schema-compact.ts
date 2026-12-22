@@ -27,6 +27,8 @@ const ADVERTISED_ALIASES = new Set([
   "include_superseded",
   "include_shadowed",
   "config_file",
+  "expires_at",
+  "include_expired",
 ]);
 
 function shorten(text: string): string {
@@ -70,6 +72,8 @@ const ADVERTISED_FIELDS: Record<string, string[]> = {
     "symbols",
     "supersedes",
     "supersedesTopicKey",
+    "importance",
+    "expiresAt",
   ],
   muninn_handoff: [
     "action",

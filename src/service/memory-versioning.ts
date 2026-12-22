@@ -100,9 +100,15 @@ function observationColumns(db: Database.Database): string {
   const scope = columns.has("scope")
     ? "scope"
     : "'project' AS scope";
+  const importance = columns.has("importance")
+    ? "importance"
+    : "3 AS importance";
+  const expiresAt = columns.has("expires_at")
+    ? "expires_at"
+    : "NULL AS expires_at";
   return `id, project_id, category, title, content, topic_key, status,
           ${supersededBy}, ${supersedes}, ${scope}, agent, session_id, tags,
-          files, created_at, updated_at`;
+          files, ${importance}, ${expiresAt}, created_at, updated_at`;
 }
 
 function tableColumns(db: Database.Database, table: string): Set<string> {

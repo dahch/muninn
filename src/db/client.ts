@@ -67,6 +67,12 @@ export interface Observation {
   tags?: string | null;
   /** JSON-encoded array of file paths the observation refers to. */
   files?: string | null;
+  /** Importance from 1 (low) to 5 (high); defaults to 3. */
+  importance?: number | null;
+  /** Expiry timestamp in ISO UTC, or null when the observation never expires. */
+  expires_at?: string | null;
+  /** Camel-case alias of expires_at for JSON and MCP output. */
+  expiresAt?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -126,7 +132,7 @@ export interface EnsureProjectOptions {
 }
 
 export const SCHEMA_SQL = `-- Muninn Engine Database Schema
--- Version 8 (user_version = 8)
+-- Version 9 (user_version = 9)
 
 -- Projects table
 CREATE TABLE IF NOT EXISTS projects (
@@ -162,6 +168,8 @@ CREATE TABLE IF NOT EXISTS observations (
   session_id TEXT,
   tags TEXT,
   files TEXT,
+  importance INTEGER NOT NULL DEFAULT 3 CHECK(importance BETWEEN 1 AND 5),
+  expires_at TEXT,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
@@ -170,6 +178,8 @@ CREATE TABLE IF NOT EXISTS observations (
 CREATE INDEX IF NOT EXISTS idx_observations_project_id ON observations(project_id);
 CREATE INDEX IF NOT EXISTS idx_observations_updated_at ON observations(updated_at);
 CREATE INDEX IF NOT EXISTS idx_observations_project_updated ON observations(project_id, updated_at DESC, created_at DESC);
+-- idx_observations_expires_at is created by the v9 migration, after older
+-- databases gain the expires_at column.
 
 -- Observations FTS5 virtual table.
 -- Porter stemming with diacritic folding: "verifying" matches "verify" and
@@ -589,7 +599,7 @@ export function getDatabase(
 }
 
 /** Current schema version tracked in `PRAGMA user_version`. */
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 function tableColumns(db: Database.Database, table: string): Set<string> {
   const rows = db
@@ -923,6 +933,20 @@ export function migrateDatabase(db: Database.Database): number {
         }
       }
 
+      // v8 → v9: observation importance (1..5, default 3) and optional expiry.
+      const v9ObservationColumns = tableColumns(db, "observations");
+      if (!v9ObservationColumns.has("importance")) {
+        db.exec(
+          "ALTER TABLE observations ADD COLUMN importance INTEGER NOT NULL DEFAULT 3 CHECK(importance BETWEEN 1 AND 5)"
+        );
+      }
+      if (!v9ObservationColumns.has("expires_at")) {
+        db.exec("ALTER TABLE observations ADD COLUMN expires_at TEXT");
+      }
+      db.exec(
+        "CREATE INDEX IF NOT EXISTS idx_observations_expires_at ON observations(expires_at) WHERE expires_at IS NOT NULL"
+      );
+
       db.pragma(`user_version = ${SCHEMA_VERSION}`);
     })();
     migrated = true;
@@ -939,6 +963,39 @@ export function migrateDatabase(db: Database.Database): number {
   }
 
   return SCHEMA_VERSION;
+}
+
+/**
+ * Applies the idempotent schema migrations to an **existing** database file
+ * opened for writing. Used by read-mostly diagnostics such as `muninn doctor`
+ * that still honor the requirement to upgrade an older schema on open without
+ * creating a database when none exists.
+ */
+export function migrateExistingDatabase(dbPath: string): number {
+  const probe = new Database(dbPath, {
+    readonly: true,
+    fileMustExist: true,
+    timeout: 5000,
+  });
+  let current: number;
+  try {
+    current = Number(probe.pragma("user_version", { simple: true }) ?? 0);
+  } finally {
+    probe.close();
+  }
+  if (current >= SCHEMA_VERSION) return current;
+
+  const db = new Database(dbPath, { fileMustExist: true, timeout: 5000 });
+  try {
+    db.pragma("foreign_keys = ON");
+    db.pragma("journal_mode = WAL");
+    db.pragma("busy_timeout = 5000");
+    db.pragma("recursive_triggers = ON");
+    db.exec(loadSchemaSql());
+    return migrateDatabase(db);
+  } finally {
+    if (db.open) db.close();
+  }
 }
 
 /**

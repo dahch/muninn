@@ -36,6 +36,7 @@ import {
   analyzeObservationIntegrity,
   type MemoryIntegrityReport,
 } from "../service/memory-versioning.js";
+import { migrateExistingDatabase } from "../db/client.js";
 
 export function printDoctorUsage(): void {
   console.log(`muninn doctor — diagnose Muninn across projects and agents
@@ -44,9 +45,12 @@ Usage:
   muninn doctor [--project <path>] [--json]
 
 Reports the resolved project and portable storage, memory and code-graph counts,
-memory-chain integrity, ghost entities, and the state of every known agent MCP
-configuration. Read-only. Broken supersession chains make the command exit 1;
-ghost entities are reported as warnings with 'muninn memory entity prune' as the fix.
+memory-chain integrity, ghost entities, expired observations and topic-key
+conflicts, and the state of every known agent MCP configuration. Never creates a
+database, config or directory; an existing older database is migrated to the
+current schema before it is inspected. Broken supersession chains make the
+command exit 1; ghost entities, expired observations and possible conflicts are
+warnings with a fix hint.
 `);
 }
 
@@ -375,6 +379,13 @@ export async function handleDoctorCommand(
     explicitRoot: explicit ?? process.cwd(),
   });
   const dbPath = memoryDbPath(context.uid);
+  if (fs.existsSync(dbPath)) {
+    try {
+      migrateExistingDatabase(dbPath);
+    } catch {
+      // Diagnostics stay fail-open: an unreadable or corrupt file is reported below.
+    }
+  }
   const memory = countMemory(dbPath);
   const integrity = memory.exists ? readMemoryIntegrity(dbPath) : null;
   const ghosts = memory.exists ? readGhostEntities(dbPath, memory.projectId) : [];

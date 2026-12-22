@@ -22,6 +22,10 @@ import {
   DEFAULT_KERNEL_BUDGET_TOKENS,
   resolveKernelBudget,
 } from "../service/kernel.js";
+import {
+  resolveExpiresAt,
+  resolveObservationImportance,
+} from "../service/observation-metadata.js";
 
 const IGNORED_INDEX_DIRS = new Set([
   "node_modules",
@@ -199,8 +203,12 @@ Usage:
   muninn memory init [--db <path>] [--project <path>]
   muninn memory save --category <cat> --title <t> --content <c>
         [--key <k>] [--supersedes <k>] [--scope project|global]
+        [--importance <1-5>] [--expires-at <ISO|YYYY-MM-DD> | --ttl <30d|12h|45m>]
         [--symbols a,b|<json>] [--agent <name>] [--session <id>]
         [--tags a,b] [--files a,b] [--json]
+  muninn memory get <id> [--json]
+  muninn memory prune --expired [--dry-run] [--json]
+  muninn memory conflicts [--json]
   muninn memory entity prune [--unknown] [--dry-run] [--json]
   muninn memory entity list [--orphans] [--json]
   muninn memory list [--key <k>] [--category <cat>] [--history <k>]
@@ -225,7 +233,11 @@ Subcommands:
   init     Initialize SQLite database and verify schema
   save     Append a memory entry; --supersedes replaces an active key without
            deleting the previous entry from history
+  get      Print one observation by id, including importance and expiresAt
   list     List current (active) entries, or one key's full history with --history
+  prune    Remove expired observations (--expired, --dry-run, --json)
+  conflicts List topic keys with more than one active, non-expired observation
+           in the same category
   diff     Unified diff between two versions of a key (default: previous vs latest)
   revert   Append a new active version from an earlier one; --to selects the version
   promote  Copy the active project entry for a key to global scope, superseding
@@ -477,6 +489,9 @@ export async function handleMemoryCommand(
         "--key",
         "--supersedes",
         "--scope",
+        "--importance",
+        "--expires-at",
+        "--ttl",
         "--symbols",
         "--agent",
         "--session",
@@ -498,6 +513,17 @@ export async function handleMemoryCommand(
       const scope = scopeOption(stringOption(args, "--scope"), false) as
         | "project"
         | "global";
+      const rawImportance = stringOption(args, "--importance");
+      const importance =
+        rawImportance !== undefined
+          ? resolveObservationImportance(rawImportance, "--importance")
+          : undefined;
+      const rawExpiresAt = stringOption(args, "--expires-at");
+      const rawTtl = stringOption(args, "--ttl");
+      const expiresAt = resolveExpiresAt(
+        { expiresAt: rawExpiresAt ?? null, ttl: rawTtl ?? null, now: Date.now() },
+        { expiresAt: "--expires-at", ttl: "--ttl" }
+      );
       const observation = service.saveObservation({
         category,
         title: title.trim(),
@@ -510,6 +536,8 @@ export async function handleMemoryCommand(
         sessionId: stringOption(args, "--session"),
         tags: splitListOption(stringOption(args, "--tags")),
         files: splitListOption(stringOption(args, "--files")),
+        importance,
+        expiresAt,
       });
       if (args["--json"]) {
         console.log(JSON.stringify(observation, null, 2));
@@ -685,6 +713,49 @@ export async function handleMemoryCommand(
       if (result.reason) {
         console.log(chalk.dim(`  Reason: ${result.reason}`));
       }
+    } catch (err: unknown) {
+      console.error(
+        chalk.red(`Error: ${err instanceof Error ? err.message : String(err)}`)
+      );
+      process.exitCode = 1;
+    } finally {
+      service.close?.();
+    }
+    return;
+  }
+
+  if (subcommand === "get") {
+    const positionalId =
+      positionals?.[0] ??
+      (typeof args._positional === "string" && args._positional !== "get"
+        ? args._positional
+        : undefined);
+    const id = (positionalId ?? stringOption(args, "--id"))?.trim();
+    if (!id) {
+      console.error(chalk.red("Error: An observation id is required."));
+      process.exitCode = 1;
+      return;
+    }
+    const service = new MemoryService({ dbPath, projectRoot });
+    try {
+      rejectBareFlags(args, ["--id"]);
+      const observation = service.getObservation(id);
+      if (!observation) {
+        console.error(chalk.red(`Error: Observation not found: ${id}`));
+        process.exitCode = 1;
+        return;
+      }
+      if (args["--json"]) {
+        console.log(JSON.stringify(observation, null, 2));
+        return;
+      }
+      console.log(
+        `${chalk.cyan(`[${observation.category.toUpperCase()}]`)} ${chalk.bold(observation.title)}`
+      );
+      console.log(
+        `  ${chalk.dim("ID:")} ${observation.id}  ${chalk.dim("importance:")} ${observation.importance ?? 3}  ${chalk.dim("expiresAt:")} ${observation.expiresAt ?? "-"}`
+      );
+      console.log(observation.content);
     } catch (err: unknown) {
       console.error(
         chalk.red(`Error: ${err instanceof Error ? err.message : String(err)}`)

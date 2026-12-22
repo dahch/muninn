@@ -33,6 +33,13 @@ import {
   type RevertObservationOptions,
   type RevertObservationResult,
 } from "./memory-versioning.js";
+import {
+  DEFAULT_OBSERVATION_IMPORTANCE,
+  isObservationExpired,
+  observationNotExpiredClause,
+  resolveExpiresAt,
+  resolveObservationImportance,
+} from "./observation-metadata.js";
 import { checkIndexFreshness } from "../graph/indexer.js";
 import { lookupSymbol } from "../graph/queries.js";
 import {
@@ -221,6 +228,15 @@ export interface SaveObservationInput {
   scope?: "project" | "global" | null;
   tags?: string[] | null;
   files?: string[] | null;
+  /** Importance from 1 (low) to 5 (high); defaults to 3. */
+  importance?: number | string | null;
+  /** Expiry timestamp (ISO 8601 or YYYY-MM-DD), stored as ISO UTC. */
+  expiresAt?: string | null;
+  expires_at?: string | null;
+  /** Relative lifetime (e.g. `30d`, `12h`, `45m`); exclusive with expiresAt. */
+  ttl?: string | null;
+  /** Injected clock for TTL resolution (epoch ms, Date or ISO). */
+  now?: number | Date | string | null;
   /** Explicit id, used by deterministic seed/upsert flows. */
   id?: string;
 }
@@ -1105,11 +1121,11 @@ function timelineText(value: string, maxChars = 160): string {
  * can lag a schema version). Degrading to NULL keeps those reads working
  * instead of dropping the whole brief or global row set.
  */
-function observationColumnOrNull(
+function observationColumnExpr(
   db: Database.Database,
   column: string,
   qualifier?: string
-): string {
+): string | null {
   try {
     const columns = db
       .prepare<[], { name: string }>("PRAGMA table_info(observations)")
@@ -1117,10 +1133,45 @@ function observationColumnOrNull(
     if (columns.some((entry) => entry.name === column)) {
       return qualifier ? `${qualifier}.${column}` : column;
     }
-    return `NULL AS ${column}`;
+    return null;
   } catch {
-    return `NULL AS ${column}`;
+    return null;
   }
+}
+
+function observationColumnOrNull(
+  db: Database.Database,
+  column: string,
+  qualifier?: string
+): string {
+  return observationColumnExpr(db, column, qualifier) ?? `NULL AS ${column}`;
+}
+
+interface ObservationMetadataRow {
+  importance?: number | string | null;
+  expires_at?: string | null;
+  expiresAt?: string | null;
+}
+
+function withObservationMetadata<T extends ObservationMetadataRow>(
+  row: T
+): Omit<T, "expiresAt"> & {
+  importance: number;
+  expires_at: string | null;
+  expiresAt: string | null;
+} {
+  const rawImportance = Number(row.importance);
+  const importance =
+    Number.isFinite(rawImportance) && rawImportance >= 1 && rawImportance <= 5
+      ? Math.trunc(rawImportance)
+      : DEFAULT_OBSERVATION_IMPORTANCE;
+  const expiresAt = row.expires_at ?? row.expiresAt ?? null;
+  return {
+    ...row,
+    importance,
+    expires_at: expiresAt,
+    expiresAt,
+  };
 }
 
 /** Collapse observations with identical title and content, keeping the first. */
@@ -2745,6 +2796,8 @@ export class MemoryService implements IMemoryService {
         params.push(category);
       }
       const supersedesColumn = observationColumnOrNull(db, "supersedes");
+      const importanceColumn = observationColumnOrNull(db, "importance", "o");
+      const expiresColumn = observationColumnOrNull(db, "expires_at", "o");
       const successorColumn = asOf ? `, ${successorCreatedAtExpr("o")}` : "";
       let sql: string;
       if (query) {
@@ -2752,7 +2805,8 @@ export class MemoryService implements IMemoryService {
         if (!sanitized) return [];
         sql = `SELECT o.id, o.project_id, o.category, o.title, o.content, o.topic_key,
                       o.status, o.superseded_by, ${supersedesColumn}, o.scope, o.agent,
-                      o.session_id, o.tags, o.files, o.created_at, o.updated_at${successorColumn},
+                      o.session_id, o.tags, o.files, ${importanceColumn}, ${expiresColumn},
+                      o.created_at, o.updated_at${successorColumn},
                       bm25(observations_fts) AS rank
                FROM observations_fts
                JOIN observations o ON o.rowid = observations_fts.rowid
@@ -2763,7 +2817,8 @@ export class MemoryService implements IMemoryService {
       } else {
         sql = `SELECT o.id, o.project_id, o.category, o.title, o.content, o.topic_key,
                       o.status, o.superseded_by, ${supersedesColumn}, o.scope, o.agent,
-                      o.session_id, o.tags, o.files, o.created_at, o.updated_at${successorColumn},
+                      o.session_id, o.tags, o.files, ${importanceColumn}, ${expiresColumn},
+                      o.created_at, o.updated_at${successorColumn},
                       0 AS rank
                FROM observations o
                WHERE ${conditions.join(" AND ")}
@@ -2776,10 +2831,11 @@ export class MemoryService implements IMemoryService {
         .all(...params);
       return rows.map((row) => {
         const { successor_created_at, ...rest } = row;
-        if (!asOf) return rest;
+        const base = withObservationMetadata(rest);
+        if (!asOf) return base;
         const temporal = temporalStatusAt(row, asOf.ms);
         return {
-          ...rest,
+          ...base,
           status: temporal.status,
           superseded_by: temporal.superseded_by,
         };
@@ -2911,6 +2967,13 @@ export class MemoryService implements IMemoryService {
       topicKey = supersedesKey;
     }
     const observationId = input.id?.trim() || crypto.randomUUID();
+    const importance = resolveObservationImportance(input.importance);
+    const expiresAt = resolveExpiresAt({
+      expiresAt: input.expiresAt,
+      expires_at: input.expires_at,
+      ttl: input.ttl,
+      now: input.now,
+    });
     const resolvedSymbols = (Array.isArray(input.symbols) ? input.symbols : []).map(
       (sym) => resolveSymbolForStorage(this._db, projectId, sym)
     );
@@ -2960,8 +3023,8 @@ export class MemoryService implements IMemoryService {
         .prepare(
           `INSERT INTO observations
              (id, project_id, category, title, content, topic_key, supersedes,
-              scope, agent, session_id, tags, files)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              scope, agent, session_id, tags, files, importance, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           observationId,
@@ -2975,7 +3038,9 @@ export class MemoryService implements IMemoryService {
           input.agent ?? null,
           input.sessionId ?? input.session_id ?? null,
           toJsonArray(input.tags),
-          toJsonArray(input.files)
+          toJsonArray(input.files),
+          importance,
+          expiresAt
         );
 
       // Explicit replacement is part of the same transaction: either the new
@@ -3038,7 +3103,7 @@ export class MemoryService implements IMemoryService {
         .prepare<[string], Observation>(
           `SELECT id, project_id, category, title, content, topic_key, status,
                   superseded_by, supersedes, scope, agent, session_id, tags, files,
-                  created_at, updated_at
+                  importance, expires_at, created_at, updated_at
            FROM observations
            WHERE id = ?`
         )
@@ -3061,7 +3126,7 @@ export class MemoryService implements IMemoryService {
         .all(observationId);
 
       return {
-        ...observation,
+        ...withObservationMetadata(observation),
         entities,
       };
     })();
@@ -3386,11 +3451,19 @@ export class MemoryService implements IMemoryService {
     if (!existing) {
       return this.saveObservation(input);
     }
+    const importance = resolveObservationImportance(input.importance);
+    const expiresAt = resolveExpiresAt({
+      expiresAt: input.expiresAt,
+      expires_at: input.expires_at,
+      ttl: input.ttl,
+      now: input.now,
+    });
     this._db
       .prepare(
         `UPDATE observations
          SET title = ?, content = ?, category = ?, topic_key = ?, scope = ?,
              agent = ?, session_id = ?, tags = ?, files = ?,
+             importance = ?, expires_at = ?,
              updated_at = CURRENT_TIMESTAMP
          WHERE id = ?`
       )
@@ -3404,6 +3477,8 @@ export class MemoryService implements IMemoryService {
         input.sessionId ?? input.session_id ?? null,
         toJsonArray(input.tags),
         toJsonArray(input.files),
+        importance,
+        expiresAt,
         input.id
       );
     const observation = this.loadObservation(input.id);
@@ -3413,12 +3488,22 @@ export class MemoryService implements IMemoryService {
     return observation;
   }
 
+  /**
+   * Returns one observation by id with its linked entities, including its
+   * importance and expiry metadata, or null when it does not exist.
+   */
+  public getObservation(id: string): ObservationWithEntities | null {
+    const trimmed = typeof id === "string" ? id.trim() : "";
+    if (!trimmed) return null;
+    return this.loadObservation(trimmed);
+  }
+
   private loadObservation(id: string): ObservationWithEntities | null {
     const row = this._db
       .prepare<[string], Observation>(
         `SELECT id, project_id, category, title, content, topic_key, status,
                 superseded_by, supersedes, scope, agent, session_id, tags, files,
-                created_at, updated_at
+                importance, expires_at, created_at, updated_at
          FROM observations WHERE id = ?`
       )
       .get(id);
@@ -3432,7 +3517,7 @@ export class MemoryService implements IMemoryService {
          ORDER BY e.identifier ASC`
       )
       .all(id);
-    return { ...row, entities };
+    return { ...withObservationMetadata(row), entities };
   }
 
   /**
@@ -3571,12 +3656,17 @@ export class MemoryService implements IMemoryService {
 
     const projectObservation = (row: SearchRow): Observation => {
       const { successor_created_at: _successor, ...rest } = row;
-      if (!asOf) return rest;
+      const base = withObservationMetadata(rest);
+      if (!asOf) return base;
       if (includeSuperseded) {
         const temporal = temporalStatusAt(row, asOf.ms);
-        return { ...rest, status: temporal.status, superseded_by: temporal.superseded_by };
+        return {
+          ...base,
+          status: temporal.status,
+          superseded_by: temporal.superseded_by,
+        };
       }
-      return { ...rest, status: "active", superseded_by: null };
+      return { ...base, status: "active", superseded_by: null };
     };
 
     const candidates: Candidate[] = rows.map((row) => {
@@ -3723,6 +3813,8 @@ export class MemoryService implements IMemoryService {
     params.push(limit);
 
     const supersedesColumn = observationColumnOrNull(this._db, "supersedes", "o");
+    const importanceColumn = observationColumnOrNull(this._db, "importance", "o");
+    const expiresColumn = observationColumnOrNull(this._db, "expires_at", "o");
     const sql = `
       SELECT
         o.id,
@@ -3734,6 +3826,8 @@ export class MemoryService implements IMemoryService {
         o.status,
         o.superseded_by,
         ${supersedesColumn},
+        ${importanceColumn},
+        ${expiresColumn},
         o.created_at,
         o.updated_at,
         ${successorCreatedAtExpr("o")},
@@ -3858,9 +3952,12 @@ export class MemoryService implements IMemoryService {
     params.push(limit);
 
     const supersedesColumn = observationColumnOrNull(this._db, "supersedes");
+    const importanceColumn = observationColumnOrNull(this._db, "importance");
+    const expiresAtColumn = observationColumnOrNull(this._db, "expires_at");
     const sql = `
       SELECT id, project_id, category, title, content, topic_key, status,
-             superseded_by, ${supersedesColumn}, created_at, updated_at
+             superseded_by, ${supersedesColumn}, ${importanceColumn}, ${expiresAtColumn},
+             created_at, updated_at
       FROM observations
       ${whereClause}
       ORDER BY updated_at DESC, created_at DESC
@@ -3872,17 +3969,7 @@ export class MemoryService implements IMemoryService {
     const obsIds = rows.map((r) => r.id);
     const entityMap = this._fetchEntitiesForObservations(obsIds);
     const results: ObservationWithEntities[] = rows.map((r) => ({
-      id: r.id,
-      project_id: r.project_id,
-      category: r.category,
-      title: r.title,
-      content: r.content,
-      topic_key: r.topic_key,
-      status: r.status,
-      superseded_by: r.superseded_by,
-      supersedes: r.supersedes ?? null,
-      created_at: r.created_at,
-      updated_at: r.updated_at,
+      ...withObservationMetadata(r),
       entities: entityMap.get(r.id) ?? [],
     }));
 
@@ -4024,10 +4111,13 @@ export class MemoryService implements IMemoryService {
       }
       if (!asOf) params.push(limit);
       const projectSupersedes = observationColumnOrNull(this._db, "supersedes");
+      const projectImportance = observationColumnOrNull(this._db, "importance");
+      const projectExpiresAt = observationColumnOrNull(this._db, "expires_at");
       const rows = this._db
         .prepare<Array<string | number>, Observation & { successor_created_at?: string | null }>(
           `SELECT id, project_id, category, title, content, topic_key, status,
                   superseded_by, ${projectSupersedes}, scope, agent, session_id, tags, files,
+                  ${projectImportance}, ${projectExpiresAt},
                   created_at, updated_at${projectSuccessor}
            FROM observations
            WHERE ${conditions.join(" AND ")}
@@ -4041,19 +4131,20 @@ export class MemoryService implements IMemoryService {
         let observation: Observation;
         if (asOf) {
           const { successor_created_at: _successor, ...rest } = raw;
+          const base = withObservationMetadata(rest);
           if (includeSuperseded) {
             const temporal = temporalStatusAt(raw, asOf.ms);
             observation = {
-              ...rest,
+              ...base,
               status: temporal.status,
               superseded_by: temporal.superseded_by,
             };
           } else {
-            observation = { ...rest, status: "active", superseded_by: null };
+            observation = { ...base, status: "active", superseded_by: null };
           }
         } else {
           const { successor_created_at: _successor, ...rest } = raw;
-          observation = rest;
+          observation = withObservationMetadata(rest);
         }
         collected.push({
           observation,
@@ -4085,10 +4176,13 @@ export class MemoryService implements IMemoryService {
           }
           if (!asOf) params.push(limit);
           const globalSupersedes = observationColumnOrNull(globalDb, "supersedes");
+          const globalImportance = observationColumnOrNull(globalDb, "importance");
+          const globalExpiresAt = observationColumnOrNull(globalDb, "expires_at");
           const rows = globalDb
             .prepare<Array<string | number>, Observation & { successor_created_at?: string | null }>(
               `SELECT id, project_id, category, title, content, topic_key, status,
                       superseded_by, ${globalSupersedes}, scope, agent, session_id, tags, files,
+                      ${globalImportance}, ${globalExpiresAt},
                       created_at, updated_at${projectSuccessor}
                FROM observations
                WHERE ${conditions.join(" AND ")}
@@ -4100,19 +4194,20 @@ export class MemoryService implements IMemoryService {
             let observation: Observation;
             if (asOf) {
               const { successor_created_at: _successor, ...rest } = raw;
+              const base = withObservationMetadata(rest);
               if (includeSuperseded) {
                 const temporal = temporalStatusAt(raw, asOf.ms);
                 observation = {
-                  ...rest,
+                  ...base,
                   status: temporal.status,
                   superseded_by: temporal.superseded_by,
                 };
               } else {
-                observation = { ...rest, status: "active", superseded_by: null };
+                observation = { ...base, status: "active", superseded_by: null };
               }
             } else {
               const { successor_created_at: _successor, ...rest } = raw;
-              observation = rest;
+              observation = withObservationMetadata(rest);
             }
             globalRows.push(observation);
           }
@@ -4292,7 +4387,7 @@ export class MemoryService implements IMemoryService {
         supersededBy = temporal.superseded_by;
       }
       entries.push({
-        ...rest,
+        ...withObservationMetadata(rest),
         status,
         superseded_by: supersededBy,
         supersedes:
@@ -5597,7 +5692,7 @@ export class MemoryService implements IMemoryService {
         .prepare<[], Observation>(
           `SELECT id, project_id, category, title, content, topic_key, status,
                   superseded_by, supersedes, scope, agent, session_id, tags, files,
-                  created_at, updated_at
+                  importance, expires_at, created_at, updated_at
            FROM observations
            ORDER BY created_at ASC`
         )
@@ -5616,7 +5711,7 @@ export class MemoryService implements IMemoryService {
         .prepare<[string], Observation>(
           `SELECT id, project_id, category, title, content, topic_key, status,
                   superseded_by, supersedes, scope, agent, session_id, tags, files,
-                  created_at, updated_at
+                  importance, expires_at, created_at, updated_at
            FROM observations
            WHERE project_id = ?
            ORDER BY created_at ASC`
@@ -5653,7 +5748,7 @@ export class MemoryService implements IMemoryService {
 
     const lines = observations.map((obs) => {
       const record: ObservationWithEntities = {
-        ...obs,
+        ...withObservationMetadata(obs),
         entities: entityMap.get(obs.id) ?? [],
       };
       return JSON.stringify(record);
@@ -5776,8 +5871,8 @@ export class MemoryService implements IMemoryService {
         `INSERT INTO observations
            (id, project_id, category, title, content, topic_key, status,
             superseded_by, supersedes, scope, agent, session_id, tags, files,
-            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            importance, expires_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       const findEntityStmt = this._db.prepare<[string, string], Entity>(
         `SELECT id, project_id, entity_type, identifier, file_path
@@ -5894,6 +5989,20 @@ export class MemoryService implements IMemoryService {
         const supersededBy =
           record.superseded_by ?? record.supersededBy ?? null;
         const supersedes = record.supersedes ?? record.supersedes_id ?? null;
+        let importance = DEFAULT_OBSERVATION_IMPORTANCE;
+        try {
+          importance = resolveObservationImportance(record.importance);
+        } catch {
+          importance = DEFAULT_OBSERVATION_IMPORTANCE;
+        }
+        let expiresAt: string | null = null;
+        try {
+          expiresAt = resolveExpiresAt({
+            expiresAt: record.expires_at ?? record.expiresAt ?? null,
+          });
+        } catch {
+          expiresAt = null;
+        }
 
         insertObsStmt.run(
           record.id,
@@ -5910,6 +6019,8 @@ export class MemoryService implements IMemoryService {
           record.session_id ?? record.sessionId ?? null,
           record.tags ?? null,
           record.files ?? null,
+          importance,
+          expiresAt,
           createdAt,
           updatedAt
         );

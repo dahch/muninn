@@ -194,6 +194,27 @@ export const MuninnSaveSchema = z.object({
     .describe(
       "project (default) or global: a global observation is shareable by every project and appears in every brief"
     ),
+  importance: z
+    .number()
+    .int("Importance must be an integer")
+    .min(1, "Importance must be between 1 and 5")
+    .max(5, "Importance must be between 1 and 5")
+    .nullish()
+    .describe("Importance from 1 (low) to 5 (high); default 3"),
+  expiresAt: z
+    .string()
+    .trim()
+    .min(1, "expiresAt cannot be empty")
+    .max(64, "expiresAt cannot exceed 64 characters")
+    .nullish()
+    .describe("Expiry as an ISO 8601 timestamp or YYYY-MM-DD date"),
+  expires_at: z
+    .string()
+    .trim()
+    .min(1, "expiresAt cannot be empty")
+    .max(64, "expiresAt cannot exceed 64 characters")
+    .nullish()
+    .describe("Expiry as an ISO 8601 timestamp or YYYY-MM-DD date (snake_case)"),
 });
 
 export type MuninnSaveInput = z.infer<typeof MuninnSaveSchema>;
@@ -1398,6 +1419,7 @@ const NUMERIC_ARG_KEYS = new Set([
   "toolCallTimeoutMs",
   "recencyHalfLifeDays",
   "recency_half_life_days",
+  "importance",
 ]);
 
 const BOOLEAN_ARG_KEYS = new Set([
@@ -1497,6 +1519,12 @@ export function normalizeArgs(
   }
   if (normalized.as_of !== undefined && normalized.asOf === undefined) {
     normalized.asOf = normalized.as_of;
+  }
+  if (
+    normalized.expires_at !== undefined &&
+    normalized.expiresAt === undefined
+  ) {
+    normalized.expiresAt = normalized.expires_at;
   }
   if (
     normalized.recency_half_life_days !== undefined &&

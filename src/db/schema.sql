@@ -1,5 +1,5 @@
 -- Muninn Engine Database Schema
--- Version 8 (user_version = 8)
+-- Version 9 (user_version = 9)
 
 -- Projects table
 CREATE TABLE IF NOT EXISTS projects (
@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS observations (
   session_id TEXT,
   tags TEXT,
   files TEXT,
+  importance INTEGER NOT NULL DEFAULT 3 CHECK(importance BETWEEN 1 AND 5),
+  expires_at TEXT,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
@@ -43,6 +45,8 @@ CREATE TABLE IF NOT EXISTS observations (
 CREATE INDEX IF NOT EXISTS idx_observations_project_id ON observations(project_id);
 CREATE INDEX IF NOT EXISTS idx_observations_updated_at ON observations(updated_at);
 CREATE INDEX IF NOT EXISTS idx_observations_project_updated ON observations(project_id, updated_at DESC, created_at DESC);
+-- idx_observations_expires_at is created by the v9 migration, after older
+-- databases gain the expires_at column.
 
 -- Observations FTS5 virtual table.
 -- Porter stemming with diacritic folding: "verifying" matches "verify" and
