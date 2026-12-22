@@ -268,6 +268,7 @@ sequenceDiagram
     C->>S: saveObservation(category, title, content, topic_key?, supersedes?, symbols)
     Note over S: Validate category against VALID_CATEGORIES
     Note over S: Verify title & content are non-empty strings
+    Note over S: resolveSymbolForStorage() validates every symbol before any write
     S->>DB: BEGIN TRANSACTION
     opt topic key supplied
         S->>DB: SELECT active rows WHERE same project, category and topic_key
@@ -282,8 +283,8 @@ sequenceDiagram
     opt supersedes supplied
         S->>DB: UPDATE observations SET status = 'superseded', superseded_by = new id WHERE same project, category, topic key, active, id != new id
     end
-    loop For each symbol
-        Note over S: normalizeSymbol(symbol)
+    loop For each resolved symbol
+        Note over S: canonical identifier/filePath/entityType (no placeholder paths)
         S->>DB: SELECT id FROM entities WHERE project_id AND identifier
         alt Entity exists
             Note over S: Reuse existing entity ID
@@ -297,7 +298,7 @@ sequenceDiagram
 ```
 
 - **Category Validation**: Must match one of `VALID_CATEGORIES` (`"decision"`, `"convention"`, `"discovery"`, `"bugfix"`, `"architecture"`). Throws an error for invalid categories.
-- **Symbol Normalization (`normalizeSymbol`)**: Accepts string shorthand (`"src/db.ts::connect"`, `"src/config.ts"`, `"myFunc"`) or structured objects (`{ name, filePath, type, identifier }`). Generates canonical identifiers, resolves file paths, and assigns entity types (`file`, `function`, `class`, `interface`, `module`).
+- **Symbol Normalization & Validation (`normalizeSymbol` + `resolveSymbolForStorage`)**: `normalizeSymbol` is the pure syntactic parser for structured objects (`{ name, filePath, type, identifier }`), `file::name` strings (`"src/db.ts::connect"`), and file paths (`"src/config.ts"`, `"package.json"`), assigning entity types (`file`, `function`, `class`, `interface`, `module`). Storage paths (`saveObservation`, `linkSymbol`, CLI and MCP) must use `resolveSymbolForStorage`, which validates every symbol **before** the transaction opens. Objects, file-qualified strings and file paths remain valid as-is; a bare string (or an object without a file path) is accepted only when it resolves to exactly one indexed symbol through the same lookup as `muninn graph` (`code_symbols` via `lookupSymbol`, falling back to one stored entity with a concrete `file_path`), and is stored with the canonical `qualified_name`, `file_path` and mapped entity type. Ambiguous or unresolvable names fail with an error naming the accepted forms (`{ name, filePath, type }` or `file::name`), writing neither the observation nor any entity/link (CLI exit 1, MCP `isError: true`). This path never creates `module` entities with `file_path` equal to `unknown`, empty or NULL; malformed `::` and explicit placeholder `filePath` values are rejected. `normalizeSymbol` keeps its legacy permissive parser for snapshot imports and direct callers, but does not write rows itself.
 - **Entity Deduplication**: Identical normalized symbols within the same observation input are deduplicated before insertion.
 - **Transaction Safety**: Insertion of the observation row, duplicate validation, any explicit supersession, creation of new entities, and linking in `observation_entities` are completely atomic.
 - **Lifecycle Result**: Returned observations expose `status`, `supersedes` and `superseded_by` alongside the existing fields. Legacy databases with several active rows for a key can retire all of them with one explicit supersession; every retired row remains in the database.
@@ -436,6 +437,7 @@ Associates an entity with an existing observation:
 
 - **Flexible Signatures**: Supports object input `{ observationId, symbol, projectId? }` (with `observation_id` alias) or positional arguments `(observationId: string, symbol: SymbolInput | string)`.
 - **Existence Verification**: Verifies the observation exists; throws if not found.
+- **Symbol Validation**: Uses the same `resolveSymbolForStorage` rule as `saveObservation`; ambiguous or unresolvable bare names fail before creating an entity or link.
 - **Idempotency**: Executes inside `db.transaction()` using `INSERT OR IGNORE INTO observation_entities`, ensuring duplicate calls do not throw or duplicate join records.
 
 #### 5. `getStats(projectId?: string): MemoryStats`
@@ -725,6 +727,12 @@ export const SymbolSchema = z
   );
 ```
 
+Zod only validates the shape. `saveObservation` / `linkSymbol` then resolve every symbol through
+`resolveSymbolForStorage` (§2.1): objects, `file::name` strings and file paths are accepted, while a
+bare name (or an object without `filePath`) must resolve to exactly one indexed symbol or the call
+fails with a tool error (`isError: true`) naming `{ name, filePath, type }` and `file::name`. This
+prevents MCP saves from creating ghost `module` entities with `file_path = 'unknown'`.
+
 ### Security Hardening & Robustness
 
 1. **Prototype Pollution Hardening**:
@@ -801,8 +809,8 @@ flowchart TD
 2. **Boolean Flag Protection (`BOOLEAN_FLAGS`)**:
    - A dedicated `Set` flags boolean parameters: `-h`, `--help`, `-v`, `--version`, `--import`,
      `--json`, `--quiet`, `--force`, `--dry-run`, `--status`, `--portable`, `--no-portable`,
-     `--no-rules`, `--list`, `--no-marker`, `--purge`, `--close`, `--full`, `--global`, `--watch`
-     and `--no-treesitter`.
+     `--no-rules`, `--list`, `--no-marker`, `--purge`, `--close`, `--full`, `--global`, `--watch`,
+     `--no-treesitter`, `--unknown` and `--orphans`.
    - For any flag in `BOOLEAN_FLAGS`, the parser assigns `true` immediately without consuming the next token, preventing flags like `--import` from consuming subsequent positional file paths. Flags outside the set (`--db`, `--project`, `--home`, `--agent`, etc.) consume the next non-flag token as their value.
    - `--json` is honored by `seed`, `index`, `graph`, `project`, `migrate`, `doctor`, `hook` and `hooks`; `--quiet` is accepted by the parser but has no behavior yet. `--list`, `--agent`, `--project`, `--portable`, `--no-portable`, `--no-rules`, `--status`, and `--dry-run` are handled by `handleSetupCommand`.
 3. **Keyword Disambiguation & Anti-Shadowing**:
@@ -854,11 +862,15 @@ flowchart TD
 - **Purpose**: Appends an observation from the terminal, including an explicit supersession.
 - **Workflow**:
   - Requires `--category`, `--title` and `--content`; accepts `--key`, `--supersedes`,
-    `--scope project|global`, `--agent`, `--session`, `--tags a,b`, `--files a,b` and `--json`.
-  - Calls `service.saveObservation({ category, title, content, topicKey, supersedes, scope, ... })`.
+    `--scope project|global`, `--symbols a,b|<json>`, `--agent`, `--session`, `--tags a,b`,
+    `--files a,b` and `--json`.
+  - `--symbols` accepts a comma-separated list of `file::name`/file-path/bare names or a JSON
+    array/object of symbol inputs; both go through the same strict `resolveSymbolForStorage`
+    validation as MCP (§2.1).
+  - Calls `service.saveObservation({ category, title, content, topicKey, supersedes, scope, symbols, ... })`.
   - A bare value flag (`--supersedes` followed by no value) is a usage error rather than a silently
-    ignored option. Duplicate active keys and invalid supersessions surface the service error and set
-    `process.exitCode = 1`; nothing is written.
+    ignored option. Duplicate active keys, invalid supersessions and unresolved/ambiguous symbols
+    surface the service error and set `process.exitCode = 1`; nothing is written.
   - Human output prints the new id and key and, when present, the predecessor id; `--json` prints the
     complete returned observation.
 
@@ -925,6 +937,26 @@ flowchart TD
   - `--json` prints the service result (`key`, `category`, `source`, `changed`, `observation`,
     `superseded`, `reason`, `message`); human output prints a green success line or the no-op
     message.
+
+#### 2f. `muninn memory entity prune [--unknown] [--dry-run] [--json]` and `entity list [--orphans] [--json]`
+
+- **Purpose**: Inspect and safely remove ghost entities left by older bare-symbol saves.
+- **Candidate rule (`src/service/entity-maintenance.ts`)**: `findGhostEntities(db, projectId)` selects
+  entities of the current project whose `file_path` is `unknown`, empty/whitespace or NULL, and that
+  have no counterpart in the indexed graph (`code_symbols.qualified_name` or `code_files.path`) for
+  that project. Entities with a concrete `file_path`, and placeholder-path entities whose identifier
+  exists in the indexed graph, are never candidates.
+- **Prune workflow**: `MemoryService.pruneGhostEntities({ dryRun? })` runs transactionally, deletes
+  the candidate entities, and explicitly removes their `observation_entities` rows and
+  `entity_dependencies` edges (counting each deletion). `--dry-run` reports the same candidates and
+  would-delete counts without writing; repeated runs are idempotent (`matched: 0`). `--unknown` is
+  accepted as the explicit form of the default filter.
+- **Output**: `--json` returns `{ dryRun, projectId, matched, deleted, observationLinksDeleted,
+  dependencyLinksDeleted, entities: [{ id, project_id, entity_type, identifier, file_path,
+  observation_links, dependency_links }] }`; human output lists identifiers, types, file paths, ids
+  and link counts with a dry-run reminder.
+- **List**: `muninn memory entity list [--orphans] [--json]` prints all project entities, or only the
+  ghost candidates with `--orphans`/`--unknown`.
 
 #### 3. `muninn memory sync [--import]`
 - **Purpose**: Exports observations to the portable `memories.jsonl` or imports them from an existing `.jsonl` file.
@@ -1355,6 +1387,14 @@ When a source file is edited, symbols may be renamed, removed, or moved. If stal
    ```
 4. **Referential Cascade**: SQLite's `FOREIGN KEY ... ON DELETE CASCADE` automatically and atomically cleans up all associated records in `entity_dependencies` (both incoming and outgoing links) and `observation_entities`.
 
+Entities created by older bare-symbol saves have placeholder `file_path` values (`unknown`, empty or
+NULL), so the file-scoped zombie pruning above never reaches them. `src/service/entity-maintenance.ts`
+provides `findGhostEntities` / `pruneGhostEntities` for that derived-state cleanup (graph-backed
+entities, `code_files` paths, and entities with a concrete `file_path` are never touched), exposed as
+`MemoryService.findGhostEntities` / `pruneGhostEntities`, the `muninn memory entity prune|list` CLI
+and the `muninn doctor` ghost report. New saves cannot create such rows because symbol validation runs
+before the write transaction (`resolveSymbolForStorage`).
+
 ### Symbol Inspection API (`MemoryService.inspectSymbol`)
 
 `MemoryService` exposes `inspectSymbol(symbol: string, projectId?: string): SymbolInspection | null` to serve both MCP agent queries (`muninn_inspect_symbol`) and developer inspection:
@@ -1683,6 +1723,15 @@ NULL `supersedes` is treated as legacy data because `getObservationHistory` deri
 carries its type, message and sorted affected ids, which the text output lists under `Memory
 integrity`. Doctor stays read-only: pre-existing configuration warnings keep exit code 0, while any
 integrity issue makes the command exit 1 (the convention is documented in `src/commands/doctor.ts`).
+
+Doctor also reads ghost entities with the same `findGhostEntities` rule used by
+`muninn memory entity prune` and reports them as `ghost_entity` issues (identifier, entity type,
+`file_path`, id, observation/dependency link counts) under the `ghosts` JSON object
+(`{ ok, issues, hint }`), as one warning per ghost, and in a `Ghost entities` text section with the
+prune hint. Ghost entities are warnings and keep exit code 0: unlike broken supersession chains they
+do not make memory unreadable or logically inconsistent, they are removable derived-link clutter, and
+`muninn memory entity prune` is the explicit repair (consistent with missing config, stale graph and
+outdated rules warnings).
 
 ### 8.7 Global memory
 

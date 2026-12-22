@@ -1526,7 +1526,7 @@ describe("Muninn MCP Server (Model Context Protocol)", () => {
             title: "Valid symbol test",
             content: "Testing acceptance of valid symbol object",
             symbols: [
-              { name: "MyComponent" },
+              { name: "MyComponent", filePath: "src/components/MyComponent.tsx" },
               { filePath: "src/components/MyComponent.tsx" },
               { identifier: "src/index.ts::main" },
               { file_path: "src/utils.ts" },

@@ -73,6 +73,8 @@ const BOOLEAN_FLAGS = new Set([
   "--active",
   "--all-scopes",
   "--explain",
+  "--unknown",
+  "--orphans",
 ]);
 
 /**
@@ -120,7 +122,10 @@ export function usage(): string {
 Usage:
   muninn memory init [--db <path>] [--project <path>] [--no-marker]
   muninn memory save --category <cat> --title <t> --content <c>
-        [--key <k>] [--supersedes <k>] [--scope project|global] [--json]
+        [--key <k>] [--supersedes <k>] [--scope project|global]
+        [--symbols a,b|<json>] [--json]
+  muninn memory entity prune [--unknown] [--dry-run] [--json]
+  muninn memory entity list [--orphans] [--json]
   muninn memory list [--key <k>] [--category <cat>] [--history <k>]
         [--scope project|global|all] [--limit <n>] [--as-of <date>] [--json]
   muninn memory diff <key> [--from <id|vN>] [--to <id|vN>]
@@ -162,7 +167,7 @@ Usage:
 
 Commands:
   memory   query and manage the persistent codebase memory (init, save, list, diff,
-           revert, search, sync, index, brief, handoff)
+           revert, search, sync, index, brief, handoff, entity prune)
   timeline derive chronological activity from observations, handoffs and supersessions
   tui      inspect memory, history, timeline and help in an interactive terminal
   seed     bootstrap memory from README, ADRs, manifests and the directory tree

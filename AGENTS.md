@@ -117,7 +117,7 @@ for the staged setup scope.
   `muninn_explore`/`muninn_graph`: structure, callers/callees, impact, affected tests. `muninn_inspect_symbol`: one symbol. Prefer them to re-reading the repo.
 - **Save what the session settles** with `muninn_save` (valid category): conventions, decisions, constraints,
   discoveries, costly bugs. Use a stable lowercase dot-namespaced `topicKey` like `style.modules` or
-  `auth.boundary`; `scope` defaults to `project` and is `global` only for cross-project preferences. Add `symbols`/`files`, `agent`/`sessionId`, use `muninn_link_symbol` for one symbol, and search first to avoid duplicate keys.
+  `auth.boundary`; `scope` defaults to `project` and is `global` only for cross-project preferences. Pass `symbols` as `{ name, filePath, type }` or `src/file.ts::name` (bare names resolve only when unique in the indexed graph); add `files`/`agent`/`sessionId`, use `muninn_link_symbol` for one symbol, and search first to avoid duplicate keys.
 - **Supersede explicitly.** If the active key already exists, pass `supersedes: "<key>"`; without it the save
   is rejected. The previous entry stays intact in history with `superseded_by` and is never deleted.
 - **Scopes: project shadows global.** For the same `topicKey` and category, an active `project` entry

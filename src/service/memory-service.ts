@@ -34,6 +34,14 @@ import {
   type RevertObservationResult,
 } from "./memory-versioning.js";
 import { checkIndexFreshness } from "../graph/indexer.js";
+import { lookupSymbol } from "../graph/queries.js";
+import {
+  findGhostEntities as findGhostEntitiesInDatabase,
+  pruneGhostEntities as pruneGhostEntitiesInDatabase,
+  type GhostEntity,
+  type GhostEntityOptions,
+  type PruneGhostEntitiesReport,
+} from "./entity-maintenance.js";
 import {
   applyScopePrecedence,
   buildScopeShadowIndex,
@@ -636,6 +644,10 @@ export interface IMemoryService {
 
 /**
  * Normalizes input symbols into canonical identifier, filePath, and entityType.
+ *
+ * This is the pure syntactic parser. Storage paths must use
+ * {@link resolveSymbolForStorage}, which rejects placeholder file paths and
+ * resolves bare names against the indexed graph.
  */
 export function normalizeSymbol(symbol: SymbolInput | string): {
   identifier: string;
@@ -727,6 +739,211 @@ export function normalizeSymbol(symbol: SymbolInput | string): {
     filePath,
     entityType,
   };
+}
+
+export interface ResolvedSymbol {
+  identifier: string;
+  filePath: string;
+  entityType: EntityType;
+}
+
+function isConcreteFilePath(filePath: string | null | undefined): boolean {
+  if (typeof filePath !== "string") return false;
+  const trimmed = filePath.trim();
+  return trimmed.length > 0 && trimmed.toLowerCase() !== "unknown";
+}
+
+function symbolFormatHint(): string {
+  return 'Use an object like { name, filePath, type } or a file-qualified string like "src/file.ts::name".';
+}
+
+function entityTypeForCodeKind(kind: string): EntityType {
+  switch (kind) {
+    case "file":
+      return "file";
+    case "class":
+    case "struct":
+    case "trait":
+    case "enum":
+      return "class";
+    case "interface":
+    case "type":
+      return "interface";
+    case "function":
+    case "method":
+      return "function";
+    default:
+      return "module";
+  }
+}
+
+function invalidSymbolError(symbol: unknown, detail: string): Error {
+  const label =
+    typeof symbol === "string" ? `symbol ${JSON.stringify(symbol)}` : "symbol";
+  return new Error(`Invalid ${label}: ${detail} ${symbolFormatHint()}`);
+}
+
+function validateFileQualifiedIdentifier(identifier: string): void {
+  if (!identifier.includes("::")) return;
+  const separator = identifier.indexOf("::");
+  const filePart = identifier.slice(0, separator).trim();
+  const namePart = identifier.slice(separator + 2).trim();
+  if (!filePart || !namePart) {
+    throw new Error(
+      `Invalid symbol "${identifier}": "file::name" requires a non-empty file path and name. ${symbolFormatHint()}`
+    );
+  }
+  if (!isConcreteFilePath(filePart)) {
+    throw new Error(
+      `Invalid symbol "${identifier}": the file path cannot be empty or "unknown". ${symbolFormatHint()}`
+    );
+  }
+}
+
+function resolveUnanchoredSymbol(
+  db: Database.Database,
+  projectId: string,
+  name: string,
+  original: SymbolInput | string
+): ResolvedSymbol {
+  const lookup = lookupSymbol(db, projectId, name);
+  if (lookup.symbol) {
+    const filePath = lookup.symbol.file_path?.trim() ?? "";
+    if (!isConcreteFilePath(filePath)) {
+      throw invalidSymbolError(
+        original,
+        `the indexed symbol "${lookup.symbol.qualified_name}" has no concrete file path.`
+      );
+    }
+    return {
+      identifier:
+        lookup.symbol.qualified_name || `${filePath}::${lookup.symbol.name}`,
+      filePath,
+      entityType: entityTypeForCodeKind(lookup.symbol.kind),
+    };
+  }
+  if (lookup.ambiguous.length > 0) {
+    const matches = lookup.ambiguous
+      .map((entry) => `${entry.qualified_name} (${entry.file_path})`)
+      .join(", ");
+    throw new Error(
+      `Symbol "${name}" is ambiguous in the indexed graph: ${matches}. ` +
+        `Use { name, filePath, type } or a "file::name" string like "${lookup.ambiguous[0]!.qualified_name}" to disambiguate.`
+    );
+  }
+
+  const escaped = escapeLikePattern(name);
+  const entities = db
+    .prepare<[string, string, string, string], Entity>(
+      `SELECT id, project_id, entity_type, identifier, file_path
+       FROM entities
+       WHERE project_id = ?
+         AND file_path IS NOT NULL
+         AND trim(file_path) <> ''
+         AND lower(trim(file_path)) <> 'unknown'
+         AND (identifier = ?
+              OR identifier LIKE '%::' || ? ESCAPE '\\'
+              OR identifier LIKE '%.' || ? ESCAPE '\\')
+       ORDER BY identifier ASC, id ASC`
+    )
+    .all(projectId, name, escaped, escaped);
+  if (entities.length === 1) {
+    const entity = entities[0]!;
+    return {
+      identifier: entity.identifier,
+      filePath: entity.file_path,
+      entityType: entity.entity_type,
+    };
+  }
+  if (entities.length > 1) {
+    const matches = entities
+      .map((entry) => `${entry.identifier} (${entry.file_path})`)
+      .join(", ");
+    throw new Error(
+      `Symbol "${name}" is ambiguous in stored entities: ${matches}. ` +
+        `Use { name, filePath, type } or a "file::name" string like "${entities[0]!.identifier}" to disambiguate.`
+    );
+  }
+
+  const suggestions =
+    lookup.suggestions.length > 0
+      ? ` Did you mean: ${lookup.suggestions
+          .map((entry) => `${entry.qualified_name} (${entry.file_path})`)
+          .join(", ")}?`
+      : "";
+  throw new Error(
+    `Symbol "${name}" does not resolve to a unique indexed symbol and is not a file path or "file::name". ` +
+      `${symbolFormatHint()}${suggestions} If the code graph is empty, run 'muninn index' first.`
+  );
+}
+
+/**
+ * Resolves a symbol input for storage. Objects with a concrete `filePath`,
+ * `file::name` strings, and file-path strings are accepted as-is. A bare name
+ * (or an object without a file path) is accepted only when it resolves to
+ * exactly one indexed symbol in the code graph (or one concrete stored entity);
+ * ambiguous or missing names are rejected before anything is written.
+ */
+export function resolveSymbolForStorage(
+  db: Database.Database,
+  projectId: string,
+  symbol: SymbolInput | string
+): ResolvedSymbol {
+  if (!symbol || (typeof symbol !== "string" && typeof symbol !== "object")) {
+    throw invalidSymbolError(symbol, "the symbol must be a string or an object.");
+  }
+  if (typeof symbol === "string") {
+    const raw = symbol.trim();
+    if (!raw) {
+      throw invalidSymbolError(symbol, "the symbol cannot be empty.");
+    }
+    validateFileQualifiedIdentifier(raw);
+  } else {
+    const identifier = symbol.identifier?.trim();
+    if (identifier) {
+      validateFileQualifiedIdentifier(identifier);
+    }
+    const rawFilePath = symbol.filePath ?? symbol.file_path;
+    if (typeof rawFilePath === "string") {
+      const trimmed = rawFilePath.trim();
+      if (!trimmed) {
+        throw invalidSymbolError(symbol, "filePath cannot be empty.");
+      }
+      if (!isConcreteFilePath(trimmed)) {
+        throw new Error(
+          `Invalid symbol filePath "${rawFilePath}": use a real file path. ${symbolFormatHint()}`
+        );
+      }
+    }
+  }
+
+  const normalized = normalizeSymbol(symbol);
+  if (!normalized.identifier.trim() || normalized.identifier === "unknown") {
+    throw invalidSymbolError(
+      symbol,
+      "provide a symbol name, identifier, or file path."
+    );
+  }
+  if (isConcreteFilePath(normalized.filePath)) {
+    return {
+      identifier: normalized.identifier,
+      filePath: normalized.filePath,
+      entityType: normalized.entityType,
+    };
+  }
+
+  const lookupName =
+    typeof symbol === "string"
+      ? symbol.trim()
+      : (symbol.identifier ?? symbol.name ?? "").trim();
+  if (
+    !lookupName ||
+    lookupName.toLowerCase() === "unknown" ||
+    lookupName.includes("::")
+  ) {
+    throw invalidSymbolError(symbol, "file path is missing.");
+  }
+  return resolveUnanchoredSymbol(db, projectId, lookupName, symbol);
 }
 
 /**
@@ -2680,6 +2897,9 @@ export class MemoryService implements IMemoryService {
       topicKey = supersedesKey;
     }
     const observationId = input.id?.trim() || crypto.randomUUID();
+    const resolvedSymbols = (Array.isArray(input.symbols) ? input.symbols : []).map(
+      (sym) => resolveSymbolForStorage(this._db, projectId, sym)
+    );
 
     return this._db.transaction(() => {
       let supersedesId: string | null = null;
@@ -2761,7 +2981,6 @@ export class MemoryService implements IMemoryService {
           .run(observationId, projectId, category, topicKey, observationId);
       }
 
-      const symbols = input.symbols ?? [];
       const selectEntityStmt = this._db.prepare<[string, string], Entity>(
         `SELECT id, project_id, entity_type, identifier, file_path
          FROM entities
@@ -2776,8 +2995,7 @@ export class MemoryService implements IMemoryService {
          VALUES (?, ?)`
       );
 
-      for (const sym of symbols) {
-        const norm = normalizeSymbol(sym);
+      for (const norm of resolvedSymbols) {
         let entity = selectEntityStmt.get(projectId, norm.identifier);
 
         if (!entity) {
@@ -4714,6 +4932,34 @@ export class MemoryService implements IMemoryService {
   }
 
   /**
+   * Lists placeholder-file-path entities that are not backed by the indexed
+   * code graph. Read-only: safe for diagnostics such as `muninn doctor`.
+   */
+  public findGhostEntities(options?: GhostEntityOptions): GhostEntity[] {
+    const projectId =
+      options?.projectId ?? options?.project_id ?? this._currentProject.id;
+    return findGhostEntitiesInDatabase(this._db, projectId);
+  }
+
+  /**
+   * Deletes ghost entities and their observation/dependency links atomically.
+   * With `dryRun`, the same candidates are reported without writing anything.
+   */
+  public pruneGhostEntities(
+    options?: GhostEntityOptions & {
+      dryRun?: boolean | null;
+      dry_run?: boolean | null;
+    }
+  ): PruneGhostEntitiesReport {
+    const projectId =
+      options?.projectId ?? options?.project_id ?? this._currentProject.id;
+    return pruneGhostEntitiesInDatabase(this._db, {
+      projectId,
+      dryRun: options?.dryRun ?? options?.dry_run ?? false,
+    });
+  }
+
+  /**
    * Transactionally links an entity to an observation.
    */
   public linkSymbol(
@@ -4758,7 +5004,7 @@ export class MemoryService implements IMemoryService {
     }
 
     const projectId = observation.project_id;
-    const norm = normalizeSymbol(symbol);
+    const norm = resolveSymbolForStorage(this._db, projectId, symbol);
 
     return this._db.transaction(() => {
       let entity = this._db
