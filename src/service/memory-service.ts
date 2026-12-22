@@ -48,6 +48,14 @@ import {
   type ScopeShadowable,
 } from "./scope-precedence.js";
 import {
+  buildKernelResult,
+  estimateKernelTokens,
+  resolveKernelBudget,
+  type KernelCandidate,
+  type KernelOptions,
+  type KernelResult,
+} from "./kernel.js";
+import {
   deriveProjectUid,
   globalMemoryDbPath,
   globalMemoryDir,
@@ -634,6 +642,7 @@ export interface IMemoryService {
   ): HandoffSearchResult[];
   closeHandoff(projectId?: string): boolean;
   getSessionBrief(options?: SessionBriefOptions): SessionBrief;
+  getKernel(options?: KernelOptions): KernelResult;
   syncToDisk(
     targetPath?: string,
     options?: { projectId?: string; allProjects?: boolean }
@@ -5221,6 +5230,158 @@ export class MemoryService implements IMemoryService {
         this._currentProject,
         asOf?.asOf
       );
+    }
+  }
+
+  /**
+   * Builds a deterministic, token-budgeted memory kernel from the active
+   * project state (respecting project-over-global shadowing, lifecycle chains
+   * and an optional as-of instant). Read-only over the existing stores.
+   */
+  public getKernel(options?: KernelOptions): KernelResult {
+    const budget = resolveKernelBudget(options?.budget);
+    const projectOnly =
+      options?.projectOnly === true || options?.project_only === true;
+    const asOfRaw = options?.asOf !== undefined ? options.asOf : options?.as_of;
+    const asOf =
+      asOfRaw !== undefined && asOfRaw !== null
+        ? resolveAsOf(asOfRaw, "asOf")
+        : null;
+    const projectId = this._currentProject.id;
+    const candidates: KernelCandidate[] = [];
+    const seen = new Set<string>();
+    const addCandidate = (candidate: KernelCandidate): void => {
+      if (seen.has(candidate.id)) return;
+      seen.add(candidate.id);
+      candidates.push(candidate);
+    };
+
+    for (const candidate of this.loadKernelProjectCandidates(projectId, asOf)) {
+      addCandidate(candidate);
+    }
+    if (!projectOnly) {
+      const globals = this.readGlobalObservations(
+        1_000_000_000,
+        undefined,
+        null,
+        { asOf }
+      ).map((row) => ({
+        ...row,
+        scope: row.scope ?? "global",
+      }));
+      const visibleGlobals = applyScopePrecedence(
+        globals,
+        this.projectShadowIndex(projectId, asOf),
+        { includeShadowed: false }
+      );
+      for (const observation of visibleGlobals) {
+        addCandidate(
+          this.kernelCandidateFromObservation(observation, "global", asOf)
+        );
+      }
+    }
+
+    let handoff: Handoff | null = null;
+    try {
+      handoff = this.getActiveHandoff(projectId);
+    } catch {
+      handoff = null;
+    }
+
+    let baselineTokens: number | undefined;
+    try {
+      const fullBrief = this.getSessionBrief({
+        budgetChars: "all",
+        detail: "full",
+        ...(asOf ? { asOf: asOf.asOf } : {}),
+      });
+      baselineTokens = estimateKernelTokens(fullBrief.markdown);
+    } catch {
+      baselineTokens = undefined;
+    }
+
+    return buildKernelResult({
+      projectName: this._currentProject.name,
+      budget,
+      candidates,
+      handoff: handoff
+        ? {
+            goal: handoff.goal,
+            state: handoff.state,
+            next_steps: handoff.next_steps,
+            open_questions: handoff.open_questions,
+            branch: handoff.branch,
+          }
+        : null,
+      asOf: asOf?.asOf ?? null,
+      nowMs: asOf?.ms,
+      baselineTokens,
+    });
+  }
+
+  private kernelCandidateFromObservation(
+    observation: Observation,
+    scope: "project" | "global",
+    asOf: ResolvedAsOf | null
+  ): KernelCandidate {
+    const effectiveUpdated =
+      asOf && timestampMillis(observation.updated_at) > asOf.ms
+        ? observation.created_at
+        : observation.updated_at;
+    return {
+      id: observation.id,
+      category: observation.category,
+      title: observation.title,
+      content: observation.content,
+      topic_key: observation.topic_key,
+      scope,
+      created_at: observation.created_at,
+      updated_at: effectiveUpdated,
+    };
+  }
+
+  private loadKernelProjectCandidates(
+    projectId: string,
+    asOf: ResolvedAsOf | null
+  ): KernelCandidate[] {
+    try {
+      const conditions = ["project_id = ?", "scope = 'project'"];
+      const params: Array<string | number> = [projectId];
+      if (asOf) {
+        const temporal = asOfActiveClause("", asOf.seconds);
+        conditions.push(temporal.clause);
+        params.push(...temporal.params);
+      } else {
+        conditions.push("status = 'active'");
+      }
+      const supersedes = observationColumnOrNull(this._db, "supersedes");
+      const successor = asOf ? `, ${successorCreatedAtExpr("")}` : "";
+      const rows = this._db
+        .prepare<
+          Array<string | number>,
+          Observation & { successor_created_at?: string | null }
+        >(
+          `SELECT id, project_id, category, title, content, topic_key, status,
+                  superseded_by, ${supersedes}, scope, agent, session_id, tags, files,
+                  created_at, updated_at${successor}
+           FROM observations
+           WHERE ${conditions.join(" AND ")}
+           ORDER BY updated_at DESC, created_at DESC, rowid DESC`
+        )
+        .all(...params);
+      return rows.map((raw) => {
+        const { successor_created_at: _successor, ...rest } = raw;
+        const observation: Observation = asOf
+          ? { ...rest, status: "active", superseded_by: null }
+          : rest;
+        return this.kernelCandidateFromObservation(
+          observation,
+          "project",
+          asOf
+        );
+      });
+    } catch {
+      return [];
     }
   }
 

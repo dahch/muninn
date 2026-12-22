@@ -542,6 +542,36 @@ stored edges in both directions:
 No relation is inferred from names, paths, or proximity: an entity appears only when a stored edge
 reaches it. The traversal is shared by session-brief expansion and symbol inspection.
 
+#### 10. `getKernel(options?: KernelOptions): KernelResult`
+
+Builds the budgeted, deterministic memory kernel ready to paste into an agent prompt. It reads the
+same active state as the brief without writing rows: active project observations, non-shadowed
+global observations (project-over-global precedence is applied with the shared scope helper), and
+an optional as-of instant (`asOf`/`as_of`, using the same temporal-active and shadow rules as the
+brief). `--project-only`/`projectOnly` skips the global store. Superseded chain rows are excluded
+and only the active head is selected.
+
+The kernel is measured in estimated tokens: `ceil(characters / 4)`, with
+`DEFAULT_KERNEL_BUDGET_TOKENS = 2,000`; non-positive, fractional or non-numeric budgets fail with a
+clear error. Without a query BM25 does not apply, so candidates are ranked in
+`src/service/kernel.ts` by importance (category weight, keyed vs unkeyed and project vs global
+scope) plus the existing recency-decay component, with a stable ascending observation-id tie-break;
+the recency clock is the latest candidate timestamp (or the as-of instant) so repeated calls are
+identical. Entries are appended while they fit; the first that does not fit is cut at a word
+boundary and marked `[truncated]`, and the rest are reported as omitted. The complete rendered
+Markdown — header, stats comment, handoff and entries — never exceeds the token budget.
+
+Markdown begins with the exact header
+`<!-- muninn kernel v1 project=<name> entries=N tokens=T/B -->` followed by a stats comment with
+`omitted`, `truncated`, `savedTokens` and `fullTokens` (savings against the complete session brief
+when rendered by the service, or the complete unbudgeted kernel content for the pure builder), then
+the active handoff summarized like the brief and each selected entry with its category, `topicKey`,
+scope and content. `--json` prints `{ budget, usedTokens, entries: [{ id, topicKey, category,
+scope, text, tokens }], truncated, omitted }` (plus `asOf` when requested and `fullTokens`/
+`savedTokens` with `--stats`); `usedTokens` always equals `ceil(markdown.length / 4)` and each
+entry's `tokens` equals `ceil(text.length / 4)`. `muninn_kernel` exposes the same Markdown over MCP
+with `budget` and optional `asOf`/`as_of`, and the shared agent rules list it.
+
 ## 3. Muninn Memory Engine — Model Context Protocol (MCP) Server Architecture
 
 The `src/mcp/` module implements a Model Context Protocol (MCP) server exposing Muninn memory operations directly to AI coding agents (Claude Code, Cursor, OpenCode, Windsurf) over standard input/output (`stdio`) using standard JSON-RPC 2.0.
@@ -652,6 +682,7 @@ export interface IMemoryService {
   neighbors(identifier: string, options?: NeighborOptions): SymbolNeighbors | null;
   getStats(projectId?: string): MemoryStats;
   getSessionBrief(options?: SessionBriefOptions): SessionBrief;
+  getKernel(options?: KernelOptions): KernelResult;
   syncToDisk(
     targetPath?: string,
     options?: { projectId?: string; allProjects?: boolean }
@@ -697,6 +728,7 @@ The exported `MUNINN_TOOLS: Tool[]` array is dynamically generated from `TOOL_RE
 | `muninn_stats` | `MuninnStatsSchema` | - `allProjects`: Optional boolean (default: false) | `service.getStats(allProjects ? undefined : currentProject.id)` |
 | `muninn_inspect_symbol` | `MuninnInspectSymbolSchema` | - `symbol`: Trimmed string, 1–2,000 chars<br>- `projectId` / `project_id`: Optional trimmed string | `service.inspectSymbol(symbol, projectId)` returning symbol definition, file location, incoming/outgoing dependencies, a bounded depth-1 neighbor traversal, and linked observations |
 | `muninn_bootstrap` | `MuninnBootstrapSchema` | - `paths`: Optional array of 1–20 trimmed path strings (max 4,096 chars each)<br>- `budgetChars` / `budget_chars`: Optional positive integer, max 20,000, default 8,000, or `"all"` for the complete brief<br>- `all`: Optional boolean shorthand for `budgetChars: "all"`<br>- `expandGraph` / `expand_graph`: Optional boolean, default `true`<br>- `includeShadowed` / `include_shadowed`: Optional boolean, default `false` (shows shadowed global preferences marked `shadowed by project`)<br>- `asOf` / `as_of`: Optional `YYYY-MM-DD` or ISO 8601 timestamp reconstructing the brief at T | Read-only `readSessionBrief` (default server) or `service.getSessionBrief` (injected service); returns the shared Markdown directly rather than JSON |
+| `muninn_kernel` | `MuninnKernelSchema` | - `budget`: Optional positive integer tokens (`ceil(chars/4)`), default 2,000<br>- `asOf` / `as_of`: Optional `YYYY-MM-DD` or ISO 8601 timestamp reconstructing the active state at T | `service.getKernel({ budget, asOf }).markdown`; returns the budgeted, deterministic Markdown kernel directly rather than JSON |
 | `muninn_handoff` | `MuninnHandoffSchema` | `action`: `checkpoint` | `end` | `status` | `close` | `list` | `history` | `search` | `show`; goal and state validated when writing | `service.saveHandoff` / `getActiveHandoff` / `listHandoffs` / `searchHandoffs`; renders or searches the continuity record (§8.3) |
 | `muninn_project` | `MuninnProjectSchema` | `action`: `status` | `list` | `use` | `index`; optional `path`, `full` | Server-level handler: `use` pins the project and reopens the service, `index` refreshes the graph (§8.5) |
 | `muninn_explore` | `MuninnExploreSchema` | `question`, optional `paths`, `budget`, `limit` | `buildExplore`: budgeted Markdown with source, callers, callees and related decisions (ADR-23) |
@@ -787,6 +819,7 @@ flowchart TD
     SUBCMD -- "sync" --> SYNC["MemoryService.syncToDisk() / importFromDisk()"]
     SUBCMD -- "index" --> IDX["indexFilesIntoMuninn()"]
     SUBCMD -- "brief" --> BRIEF["readSessionBrief() (read-only Markdown)"]
+    SUBCMD -- "kernel" --> KERNEL["MemoryService.getKernel() (token-budgeted Markdown)"]
     SUBCMD -- "help / unknown" --> USAGE["printMemoryUsage()"]
 
     MCP --> MCPSUBCMD{"subcommand"}
@@ -998,6 +1031,19 @@ flowchart TD
   - Prints exactly `brief.markdown` to stdout. Missing/corrupt databases produce an empty,
     explanatory brief instead of an error; path escapes, excessive paths, invalid budgets and
     invalid as-of values set `process.exitCode = 1`.
+
+#### 5a. `muninn memory kernel [--budget <n>] [--project-only] [--stats] [--as-of <YYYY-MM-DD|ISO>] [--json]`
+
+- **Purpose**: Prints the deterministic, token-budgeted memory kernel for prompt injection (§2.10).
+- **Workflow**:
+  - `--budget` is a positive integer number of estimated tokens (`ceil(chars/4)`), default 2,000;
+    zero, negative, fractional or non-numeric values print a clear error and set exit code 1.
+    `--project-only` excludes the global store, `--as-of` reconstructs the active state at T, and
+    `--stats` adds `fullTokens`/`savedTokens` to `--json`.
+  - Prints the kernel Markdown (`<!-- muninn kernel v1 ... -->` header, stats comment, summarized
+    handoff, selected entries with `[truncated]` word-boundary cuts) or with `--json` the exact
+    payload `{ budget, usedTokens, entries, truncated, omitted }` (plus `asOf` when requested and
+    stats fields with `--stats`). Output tokens never exceed the budget.
 
 #### 6. `muninn mcp run`
 - **Purpose**: Spawns and manages the long-running Model Context Protocol stdio server process.
@@ -1463,10 +1509,10 @@ Rules are managed per resolved project-contained path, not per agent: selected a
 rules file (most notably the `AGENTS.md` destinations) are grouped before inspection or writing, so one
 file receives at most one block and one report. The text lives in one dependency-free module,
 `src/agent-rules.ts`, and every surface derives from `MUNINN_RULES_BULLETS`: the marked block, the
-dedicated-file content, and the MCP `initialize` instructions. The bullets cover all fourteen
+dedicated-file content, and the MCP `initialize` instructions. The bullets cover all fifteen
 registered tools and the memory conventions (bootstrap/workspace selection, tool map, `topicKey` and
 `scope`, provenance, explicit `supersedes`, history with `includeSuperseded` and `muninn_diff`,
-handoff, graph
+the budgeted `muninn_kernel` distillation, handoff, graph
 freshness/indexing, contract verification with `environment: true`, and the no-manual-SQLite/JSONL
 boundary). No surface keeps a second tool list.
 
@@ -1696,7 +1742,8 @@ section is the contract a contributor implements and tests.
 
 ### 8.5 MCP surface
 
-`muninn_explore` returns Markdown directly (like `muninn_bootstrap`); `muninn_graph` and
+`muninn_explore` returns Markdown directly (like `muninn_bootstrap`); `muninn_kernel` also returns the
+budgeted MCP Markdown directly (the same renderer as `muninn memory kernel`); `muninn_graph` and
 `muninn_code_search` return JSON. `muninn_diff` is read-only and returns the same JSON diff object as
 `muninn memory diff --json`; revert is deliberately not exposed over MCP. `muninn_project` is handled
 by the server itself because
