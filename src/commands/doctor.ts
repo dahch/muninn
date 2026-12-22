@@ -455,9 +455,11 @@ export async function handleDoctorCommand(
     const hookState: ConfigState =
       hooks.state === "present"
         ? "registered"
-        : hooks.state === "absent" || hooks.state === "partial"
-          ? "missing"
-          : "malformed";
+        : hooks.state === "outdated"
+          ? "legacy"
+          : hooks.state === "absent" || hooks.state === "partial"
+            ? "missing"
+            : "malformed";
     probes.push({
       id: `${id}-hooks`,
       label: `${spec.label} hooks`,
@@ -466,9 +468,11 @@ export async function handleDoctorCommand(
       detail:
         hooks.state === "present"
           ? "session start/end and graph refresh installed"
-          : hooks.state === "partial"
-            ? `some hooks missing: run 'muninn hooks install --agent ${id}'`
-            : `optional: run 'muninn hooks install --agent ${id}'`,
+          : hooks.state === "outdated"
+            ? `hooks outdated: run 'muninn hooks install --agent ${id} --auto-handoff'`
+            : hooks.state === "partial"
+              ? `some hooks missing: run 'muninn hooks install --agent ${id}'`
+              : `optional: run 'muninn hooks install --agent ${id}'`,
     });
   }
 

@@ -30,6 +30,8 @@ export interface AgentHooks {
   projectPathTemplate: string;
   /** Events the installer merges. */
   events: Array<{ event: "SessionStart" | "SessionEnd" | "Stop"; command: string }>;
+  /** Optional SessionEnd hook that runs the heuristic auto-handoff. */
+  autoHandoff?: { event: "SessionEnd"; command: string };
 }
 
 export type AgentId =
@@ -102,6 +104,10 @@ export const AGENT_REGISTRY: Record<AgentId, AgentTarget> = {
         { event: "SessionEnd", command: "muninn hook session-end --agent claude" },
         { event: "Stop", command: "muninn hook after-edit --quiet" },
       ],
+      autoHandoff: {
+        event: "SessionEnd",
+        command: "muninn hook session-end",
+      },
     },
     executable: "claude",
   },

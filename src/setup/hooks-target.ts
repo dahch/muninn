@@ -12,10 +12,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { checkDocPath, lstatOrUndefined } from "../util/path-safety.js";
 import { renderConfig, safeWriteAtomic } from "./portable.js";
+import { AGENT_REGISTRY, type AgentId } from "./registry.js";
 
 export const HOOK_START_COMMAND = "muninn hook session-start";
 export const HOOK_END_COMMAND = "muninn hook session-end --agent claude";
 export const HOOK_INDEX_COMMAND = "muninn hook after-edit --quiet";
+export const HOOK_AUTO_END_COMMAND =
+  AGENT_REGISTRY.claude.hooks?.autoHandoff?.command ?? "muninn hook session-end";
 
 export interface HookPlanEntry {
   event: "SessionStart" | "SessionEnd" | "Stop";
@@ -33,16 +36,29 @@ export const CLAUDE_HOOK_PLAN: HookPlanEntry[] = [
   { event: "Stop", command: HOOK_INDEX_COMMAND },
 ];
 
+export const CLAUDE_AUTO_HANDOFF_PLAN: HookPlanEntry[] = [
+  { event: "SessionEnd", command: HOOK_AUTO_END_COMMAND },
+];
+
 export type HooksState =
   | "absent"
   | "present"
   | "partial"
   | "conflict"
+  | "outdated"
   | "malformed";
+
+export type HooksAutoHandoffState = "absent" | "present" | "outdated";
 
 export type HooksOutcome = "written" | "present" | "skipped" | "failed";
 
-export interface HooksOptions {
+export interface HooksPlanOptions {
+  autoHandoff?: boolean;
+  autoHandoffPlan?: HookPlanEntry | null;
+  agent?: AgentId;
+}
+
+export interface HooksOptions extends HooksPlanOptions {
   path: string;
   dryRun?: boolean;
   force?: boolean;
@@ -54,6 +70,9 @@ export interface HooksStatus {
   present: string[];
   missing: string[];
   error?: string;
+  autoHandoff?: HooksAutoHandoffState;
+  autoHandoffCommand?: string;
+  autoHandoffFound?: string;
 }
 
 export interface HooksReport extends HooksStatus {
@@ -64,6 +83,22 @@ export interface HooksReport extends HooksStatus {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function descriptorAutoPlan(agent?: AgentId): HookPlanEntry | null {
+  const spec = AGENT_REGISTRY[agent ?? "claude"];
+  const descriptor = spec.hooks?.autoHandoff;
+  return descriptor ? { event: descriptor.event, command: descriptor.command } : null;
+}
+
+function autoPlanFor(options: HooksPlanOptions): HookPlanEntry | null {
+  if (options.autoHandoffPlan) return options.autoHandoffPlan;
+  if (options.autoHandoff === true) return descriptorAutoPlan(options.agent);
+  return null;
+}
+
+function detailAutoPlanFor(options: HooksPlanOptions): HookPlanEntry | null {
+  return autoPlanFor(options) ?? descriptorAutoPlan(options.agent);
 }
 
 function readSettings(file: string): {
@@ -102,7 +137,8 @@ function eventEntries(
   return list;
 }
 
-function hasCommand(list: unknown[], command: string): boolean {
+function commandsIn(list: unknown[]): string[] {
+  const commands: string[] = [];
   for (const item of list) {
     if (!isPlainObject(item)) continue;
     const inner = item.hooks;
@@ -111,14 +147,48 @@ function hasCommand(list: unknown[], command: string): boolean {
       if (!isPlainObject(hook)) continue;
       if (hook.type !== "command") continue;
       if (typeof hook.command !== "string") continue;
-      if (hook.command.trim() === command) return true;
+      const command = hook.command.trim();
+      if (command) commands.push(command);
     }
   }
-  return false;
+  return commands;
 }
 
-function inspect(pathname: string): HooksStatus & { data?: Record<string, unknown>; raw?: string } {
+function hasCommand(list: unknown[], command: string): boolean {
+  return commandsIn(list).some((entry) => entry === command);
+}
+
+interface Inspection extends HooksStatus {
+  data?: Record<string, unknown>;
+  raw?: string;
+}
+
+function toPublicStatus(inspected: Inspection): HooksStatus {
+  const status: HooksStatus = {
+    path: inspected.path,
+    state: inspected.state,
+    present: inspected.present,
+    missing: inspected.missing,
+  };
+  if (inspected.error !== undefined) status.error = inspected.error;
+  if (inspected.autoHandoff !== undefined) status.autoHandoff = inspected.autoHandoff;
+  if (inspected.autoHandoffCommand !== undefined) {
+    status.autoHandoffCommand = inspected.autoHandoffCommand;
+  }
+  if (inspected.autoHandoffFound !== undefined) {
+    status.autoHandoffFound = inspected.autoHandoffFound;
+  }
+  return status;
+}
+
+function inspect(
+  pathname: string,
+  options: HooksPlanOptions = {}
+): Inspection {
   const read = readSettings(pathname);
+  const awareTarget = autoPlanFor(options);
+  const detailTarget = detailAutoPlanFor(options);
+  const autoCommand = detailTarget?.command ?? HOOK_AUTO_END_COMMAND;
   if (read.error !== undefined) {
     return {
       path: pathname,
@@ -127,59 +197,115 @@ function inspect(pathname: string): HooksStatus & { data?: Record<string, unknow
       missing: [],
       error: read.error,
       raw: read.raw,
+      autoHandoff: "absent",
+      autoHandoffCommand: autoCommand,
     };
   }
   const data = read.data ?? {};
-  const present: string[] = [];
-  const missing: string[] = [];
+  const basePresent: string[] = [];
+  const baseMissing: string[] = [];
   let conflict = false;
   for (const plan of CLAUDE_HOOK_PLAN) {
     const list = eventEntries(data, plan.event);
     if (list === null) {
       conflict = true;
-      missing.push(plan.command);
+      baseMissing.push(plan.command);
       continue;
     }
-    if (hasCommand(list, plan.command)) present.push(plan.command);
-    else missing.push(plan.command);
+    if (hasCommand(list, plan.command)) basePresent.push(plan.command);
+    else baseMissing.push(plan.command);
   }
-  const state: HooksState = conflict
+  const baseState: HooksState = conflict
     ? "conflict"
-    : present.length === CLAUDE_HOOK_PLAN.length
+    : basePresent.length === CLAUDE_HOOK_PLAN.length
       ? "present"
-      : present.length > 0
+      : basePresent.length > 0
         ? "partial"
         : "absent";
-  return { path: pathname, state, present, missing, data, raw: read.raw };
+
+  let autoHandoff: HooksAutoHandoffState = "absent";
+  let autoFound: string | undefined;
+  if (detailTarget) {
+    const list = eventEntries(data, detailTarget.event);
+    if (list !== null) {
+      const commands = commandsIn(list);
+      if (commands.some((command) => command === detailTarget.command)) {
+        autoHandoff = "present";
+      } else {
+        const variants = commands.filter((command) =>
+          command.startsWith("muninn hook session-end")
+        );
+        const nonBaseVariants = variants.filter(
+          (command) => command !== HOOK_END_COMMAND
+        );
+        const candidates =
+          nonBaseVariants.length > 0 ? nonBaseVariants : variants;
+        if (candidates.length > 0) {
+          autoHandoff = "outdated";
+          autoFound = candidates[0];
+        }
+      }
+    }
+  }
+
+  let state: HooksState;
+  let present: string[];
+  let missing: string[];
+  if (awareTarget && detailTarget) {
+    present = [...basePresent];
+    missing = [...baseMissing];
+    if (autoHandoff === "present") present.push(detailTarget.command);
+    else missing.push(detailTarget.command);
+    if (conflict) state = "conflict";
+    else if (autoHandoff === "outdated") state = "outdated";
+    else if (baseState === "present" && autoHandoff === "present") state = "present";
+    else if (basePresent.length > 0 || autoHandoff === "present") state = "partial";
+    else state = "absent";
+  } else {
+    present = basePresent;
+    missing = baseMissing;
+    if (conflict) state = "conflict";
+    else if (
+      autoHandoff === "outdated" &&
+      (awareTarget !== null ||
+        (autoFound !== undefined && autoFound !== HOOK_END_COMMAND))
+    ) {
+      state = "outdated";
+    } else state = baseState;
+  }
+
+  return {
+    path: pathname,
+    state,
+    present,
+    missing,
+    data,
+    raw: read.raw,
+    autoHandoff,
+    autoHandoffCommand: detailTarget?.command ?? autoCommand,
+    ...(autoFound ? { autoHandoffFound: autoFound } : {}),
+  };
 }
 
-export function getHooksStatus(options: { path: string }): HooksStatus {
-  const status = inspect(options.path);
-  return {
-    path: status.path,
-    state: status.state,
-    present: status.present,
-    missing: status.missing,
-    error: status.error,
-  };
+export function getHooksStatus(
+  options: { path: string } & HooksPlanOptions
+): HooksStatus {
+  return toPublicStatus(inspect(options.path, options));
 }
 
 export function setupHooks(options: HooksOptions): HooksReport {
   const dryRun = options.dryRun === true;
-  const inspected = inspect(options.path);
+  const autoTarget = autoPlanFor(options);
+  const inspected = inspect(options.path, options);
   const base: HooksReport = {
-    path: options.path,
-    state: inspected.state,
-    present: inspected.present,
-    missing: inspected.missing,
-    error: inspected.error,
+    ...toPublicStatus(inspected),
     outcome: "failed",
     changed: false,
     dryRun,
   };
 
   if (inspected.state === "malformed") {
-    return { ...base, outcome: "failed" };
+    return base;
   }
   if (inspected.state === "conflict" && options.force !== true) {
     return { ...base, outcome: "skipped" };
@@ -188,26 +314,55 @@ export function setupHooks(options: HooksOptions): HooksReport {
     return { ...base, state: "present", outcome: "present" };
   }
 
+  const plan = autoTarget ? [...CLAUDE_HOOK_PLAN, autoTarget] : CLAUDE_HOOK_PLAN;
   const data = inspected.data ?? {};
   const hooks: Record<string, unknown> = isPlainObject(data.hooks)
     ? { ...(data.hooks as Record<string, unknown>) }
     : {};
-  for (const plan of CLAUDE_HOOK_PLAN) {
-    const current = hooks[plan.event];
+  if (autoTarget) {
+    const keepCommands = new Set(plan.map((entry) => entry.command));
+    const current = hooks[autoTarget.event];
+    if (Array.isArray(current)) {
+      const cleaned = current.flatMap((item) => {
+        if (!isPlainObject(item) || !Array.isArray(item.hooks)) return [item];
+        const inner = item.hooks.filter((hook) => {
+          if (
+            !isPlainObject(hook) ||
+            hook.type !== "command" ||
+            typeof hook.command !== "string"
+          ) {
+            return true;
+          }
+          const command = hook.command.trim();
+          if (!command.startsWith("muninn hook session-end")) return true;
+          return keepCommands.has(command);
+        });
+        if (inner.length === 0) return [];
+        return [{ ...item, hooks: inner }];
+      });
+      hooks[autoTarget.event] = cleaned;
+    }
+  }
+  for (const entry of plan) {
+    const current = hooks[entry.event];
     const list = Array.isArray(current) ? [...current] : [];
-    if (hasCommand(list, plan.command)) continue;
-    list.push({ hooks: [{ type: "command", command: plan.command }] });
-    hooks[plan.event] = list;
+    if (hasCommand(list, entry.command)) continue;
+    list.push({ hooks: [{ type: "command", command: entry.command }] });
+    hooks[entry.event] = list;
   }
   data.hooks = hooks;
 
   const content = renderConfig(data, inspected.raw);
+  const present = plan.map((entry) => entry.command);
   if (dryRun) {
     return {
       ...base,
       state: "present",
       missing: [],
-      present: CLAUDE_HOOK_PLAN.map((plan) => plan.command),
+      present,
+      ...(autoTarget
+        ? { autoHandoff: "present", autoHandoffCommand: autoTarget.command }
+        : {}),
       outcome: "written",
       changed: true,
     };
@@ -227,37 +382,46 @@ export function setupHooks(options: HooksOptions): HooksReport {
     return { ...base, outcome: "failed", error: (err as Error).message };
   }
 
-  return {
+  const success: HooksReport = {
     ...base,
     state: "present",
     missing: [],
-    present: CLAUDE_HOOK_PLAN.map((plan) => plan.command),
+    present,
+    ...(autoTarget
+      ? { autoHandoff: "present", autoHandoffCommand: autoTarget.command }
+      : {}),
     outcome: "written",
     changed: true,
   };
+  delete success.autoHandoffFound;
+  return success;
 }
 
-export function uninstallHooks(options: { path: string; dryRun?: boolean }): HooksReport {
-  const inspected = inspect(options.path);
+export function uninstallHooks(options: HooksOptions): HooksReport {
+  const autoTarget = autoPlanFor(options) ?? descriptorAutoPlan(options.agent);
+  const inspected = inspect(options.path, {
+    ...options,
+    autoHandoff: autoTarget !== null,
+    autoHandoffPlan: autoTarget,
+  });
   const base: HooksReport = {
-    path: options.path,
-    state: inspected.state,
-    present: inspected.present,
-    missing: inspected.missing,
-    error: inspected.error,
+    ...toPublicStatus(inspected),
     outcome: "present",
     changed: false,
     dryRun: options.dryRun === true,
   };
   if (inspected.state === "malformed") return { ...base, outcome: "failed" };
-  if (inspected.present.length === 0) return { ...base, state: "absent", outcome: "present" };
+  if (inspected.present.length === 0) {
+    return { ...base, state: "absent", outcome: "present" };
+  }
 
+  const plan = autoTarget ? [...CLAUDE_HOOK_PLAN, autoTarget] : CLAUDE_HOOK_PLAN;
   const data = inspected.data ?? {};
   const hooks = isPlainObject(data.hooks)
     ? { ...(data.hooks as Record<string, unknown>) }
     : {};
-  for (const plan of CLAUDE_HOOK_PLAN) {
-    const current = hooks[plan.event];
+  for (const entry of plan) {
+    const current = hooks[entry.event];
     if (!Array.isArray(current)) continue;
     const next = current.filter((item) => {
       if (!isPlainObject(item) || !Array.isArray(item.hooks)) return true;
@@ -265,17 +429,27 @@ export function uninstallHooks(options: { path: string; dryRun?: boolean }): Hoo
         (hook) =>
           isPlainObject(hook) &&
           typeof hook.command === "string" &&
-          hook.command.trim() === plan.command
+          hook.command.trim() === entry.command
       );
     });
-    if (next.length > 0) hooks[plan.event] = next;
-    else delete hooks[plan.event];
+    if (next.length > 0) hooks[entry.event] = next;
+    else delete hooks[entry.event];
   }
   if (Object.keys(hooks).length > 0) data.hooks = hooks;
   else delete data.hooks;
 
   if (base.dryRun) {
-    return { ...base, state: "absent", present: [], outcome: "written", changed: true };
+    const dry: HooksReport = {
+      ...base,
+      state: "absent",
+      present: [],
+      missing: [],
+      autoHandoff: autoTarget ? "absent" : base.autoHandoff,
+      outcome: "written",
+      changed: true,
+    };
+    delete dry.autoHandoffFound;
+    return dry;
   }
 
   try {
@@ -291,5 +465,15 @@ export function uninstallHooks(options: { path: string; dryRun?: boolean }): Hoo
     return { ...base, outcome: "failed", error: (err as Error).message };
   }
 
-  return { ...base, state: "absent", present: [], outcome: "written", changed: true };
+  const success: HooksReport = {
+    ...base,
+    state: "absent",
+    present: [],
+    missing: [],
+    autoHandoff: autoTarget ? "absent" : base.autoHandoff,
+    outcome: "written",
+    changed: true,
+  };
+  delete success.autoHandoffFound;
+  return success;
 }
