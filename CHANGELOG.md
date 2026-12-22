@@ -4,6 +4,25 @@
 
 ### Added
 
+- **Memory retrieval evaluation harness.** `bench/memory-retrieval/` adds a dependency-free Node harness
+  (`npm run bench:retrieval -- ingest|eval|all ...`, or `node bench/memory-retrieval/run.mjs`) for
+  LongMemEval-S style datasets. `ingest` saves each unique haystack session as one observation
+  (`category: note`, `scope: project`, `topicKey: longmemeval.<session_id>`) into an isolated
+  `--home`/`--project` and times ingestion; `eval` runs the real `MemoryService.search()` ranking at
+  `--k` (1..20, default 5) and reports recall@k, MRR, precision@k, injected tokens
+  (`ceil(UTF-8 bytes/4)`), query latency p50/p95 and context baselines (full haystack dump, complete
+  `memory brief`, and `memory kernel --budget N`, default 2000) with clearly labelled definitions.
+  `--out <dir>` writes deterministic `results.json` (no timestamps), `results.md` and a separate
+  `timings.json`. A bundled 3-question/5-session offline fixture backs the Vitest suite, and
+  `bench/memory-retrieval/fetch-dataset.mjs` downloads LongMemEval-S from HuggingFace when network is
+  available (the harness never requires it). No new dependencies.
+- **`note` observation category (schema v8).** Observations accept `category: "note"` for raw
+  free-form notes (CLI, MCP, library and seed surfaces validate against the shared
+  `VALID_CATEGORIES` list). Schema v8 rebuilds the `observations` table to extend its category CHECK
+  constraint, preserving rowids, rows, indexes, triggers, FTS/trigram indexes and
+  `observation_entities` links; the migration is idempotent and verified with `foreign_key_check`.
+  `src/db/schema.sql` and the embedded `SCHEMA_SQL` fallback stay byte-for-byte in sync. No new
+  dependencies.
 - **Automatic session handoffs.** `muninn handoff auto [--transcript <path>] [--dry-run] [--json] [--force]`
   (also `muninn memory handoff auto`) builds a deterministic handoff without an LLM: the goal comes from
   the first user message or latest commit, the state from the branch, uncommitted files and the last
