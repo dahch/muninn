@@ -255,6 +255,10 @@ describe("sentence-level budget packing", () => {
         maxTokens,
         k: 5,
       });
+      if (maxTokens === 64) {
+        expect(budget.results).toEqual([]);
+        continue;
+      }
       expect(budget.results.length).toBeGreaterThan(0);
       for (const result of budget.results) {
         const body = bodyOf(result.content);
@@ -415,6 +419,55 @@ describe("sentence-level budget packing", () => {
     expect(budget.results).toEqual([]);
     expect(budget.usedTokens).toBe(0);
     expect(budget.truncated).toBe(true);
+  });
+
+  it("omits a budgeted result when the partial piece lacks query terms", () => {
+    const transcript = [
+      "user: The morning report was routine and quiet.",
+      "assistant: These service logs record warning exceptions during the midnight window.",
+      "user: Another note follows at noon.",
+    ].join("\n");
+    const transcriptResult = {
+      ...makeResult("transcript-omit", transcript),
+      topic_key: "t".repeat(20),
+      title: "T".repeat(21),
+    } as unknown as SearchResult;
+
+    const transcriptBudget = applySearchBudget([transcriptResult], {
+      query: "exceptions",
+      maxTokens: 24,
+    });
+    expect(transcriptBudget.results).toEqual([]);
+    expect(transcriptBudget.usedTokens).toBe(0);
+
+    const flatContent =
+      "These service logs record warning exceptions during the midnight window ...";
+    const flatResult = {
+      ...makeResult("flat-omit", flatContent),
+      topic_key: "t".repeat(25),
+      title: "T".repeat(26),
+    } as unknown as SearchResult;
+
+    const flatBudget = applySearchBudget([flatResult], {
+      query: "exceptions",
+      maxTokens: 24,
+    });
+    expect(flatBudget.results).toEqual([]);
+    expect(flatBudget.usedTokens).toBe(0);
+
+    const shortTranscript = [
+      "user: The morning report was routine and quiet.",
+      "assistant: First assistant sentence without the target. The service logs record exceptions during the midnight window. Third assistant sentence.",
+      "user: Another note follows at noon.",
+    ].join("\n");
+    const shortBudget = applySearchBudget(
+      [makeResult("short-prefix-has-term", shortTranscript)],
+      { query: "exceptions", maxTokens: 24 }
+    );
+    expect(shortBudget.results).toHaveLength(1);
+    expect(shortBudget.results[0]!.content).toBe(
+      "assistant: The service logs record exceptions during the midnight window. [truncated]"
+    );
   });
 
   it("does not duplicate a literal truncation marker at the end of the body", () => {

@@ -726,9 +726,12 @@ function fitContent(
       const room = available - prefixLen;
       if (room <= 0) continue;
       let piece = safePartialPrefix(unit.text, room);
-      if (entry.score > 0 && (!piece || !containsAnyTerm(piece, terms))) {
-        const excerpt = buildCenteredExcerpt(unit.text, room, terms);
-        if (excerpt) piece = excerpt;
+      if (entry.score > 0) {
+        if (!piece || !containsAnyTerm(piece, terms)) {
+          const excerpt = buildCenteredExcerpt(unit.text, room, terms);
+          if (excerpt) piece = excerpt;
+        }
+        if (!piece || !containsAnyTerm(piece, terms)) continue;
       }
       if (!piece) continue;
       const prefix = unit.rolePrefix ? `${unit.rolePrefix} ` : "";

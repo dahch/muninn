@@ -124,6 +124,10 @@
 
 ### Fixed
 
+- **Budgeted search omits query-less partial fragments.** When the safe word-boundary prefix of the
+  best sentence contains no query term and no centered excerpt can fit, `--max-tokens` now omits the
+  result instead of returning unrelated truncated text; prefixes that already contain a query term
+  keep the previous behavior. No new dependencies.
 - **Sentence-level evidence packing for `--max-tokens`.** Budgeted search now splits paragraphs and
   messages into sentences with safe separators (no breaks inside abbreviations such as
   `Mr.`/`Dr.`/`St.`/`No.`/`Fig.`/`Jr.`/`e.g.`/`p.ej.` or dotted acronyms such as `U.S.`/`U.K.`,
