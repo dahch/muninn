@@ -115,6 +115,7 @@ for the staged setup scope.
 - **Consult memory and the graph before designing or re-reading code.** `muninn_search`: decisions, conventions,
   past bugs. `muninn_context`: recent observations by category/topic. `muninn_code_search`: literal code.
   `muninn_explore`/`muninn_graph`: structure, callers/callees, impact, affected tests. `muninn_inspect_symbol`: one symbol. Prefer them to re-reading the repo.
+  Pass `maxTokens` (`--max-tokens N`) to `muninn_search`/`muninn memory search` to cap returned evidence at an estimated-token budget.
 - **Save what the session settles** with `muninn_save` (valid category): conventions, decisions, constraints,
   discoveries, costly bugs. Use a stable lowercase dot-namespaced `topicKey` like `style.modules` or
   `auth.boundary`; `scope` defaults to `project` and is `global` only for cross-project preferences. Pass `symbols` as `{ name, filePath, type }` or `src/file.ts::name` (bare names resolve only when unique in the indexed graph); add `files`/`agent`/`sessionId`, use `muninn_link_symbol` for one symbol, and search first to avoid duplicate keys.

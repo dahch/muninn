@@ -14,6 +14,7 @@ import {
 } from "../service/memory-service.js";
 import { startMcpServer } from "../mcp/server.js";
 import { initializeProjectMemory } from "../service/project-init.js";
+import { applySearchBudget } from "../service/search-budget.js";
 import { handleHandoffCommand } from "./handoff.js";
 import { indexFilesIntoMuninn } from "../indexer/ast-indexer.js";
 import { sanitizeTerminalText } from "../util/text.js";
@@ -220,7 +221,7 @@ Usage:
         [--category <cat>] [--scope project|global] [--json]
   muninn memory promote <key> [--category <cat>] [--reason <text>] [--json]
   muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>]
-        [--global] [--all-scopes] [--include-expired] [--json] [--explain]
+        [--max-tokens <n>] [--global] [--all-scopes] [--include-expired] [--json] [--explain]
         [--as-of <YYYY-MM-DD|ISO>] [--recency-half-life <days>]
         [--importance-weight <n>]
   muninn memory sync [--import] [--file <path>] [--project <path>]
@@ -246,7 +247,11 @@ Subcommands:
            the active global entry when one exists (project entry stays active)
   search   Search observations with explainable BM25 + topic key + recency +
            importance ranking (--importance-weight <n> multiplies
-           (importance-3)/2; default 0.15, so importance 3 is neutral)
+           (importance-3)/2; default 0.15, so importance 3 is neutral).
+           --max-tokens <n> caps returned evidence across results to n estimated
+           tokens (chars/4), selecting query-matching chunks first; truncated
+           evidence ends with [truncated] and --json returns
+           { maxTokens, usedTokens, truncated, results }
   sync     Export observations to disk (.jsonl) or import with --import
   index    Index AST symbols and dependencies into Muninn memory
   brief    Print a bounded read-only session brief (Markdown; --all for the
@@ -998,6 +1003,13 @@ export async function handleMemoryCommand(
       process.exitCode = 1;
       return;
     }
+    if (args["--max-tokens"] === true) {
+      console.error(
+        chalk.red("Error: --max-tokens requires a positive integer")
+      );
+      process.exitCode = 1;
+      return;
+    }
     const rawAsOf = stringOption(args, "--as-of");
     const asOf = rawAsOf !== undefined ? rawAsOf.trim() : undefined;
     let recencyHalfLifeDays: number | undefined;
@@ -1032,6 +1044,25 @@ export async function handleMemoryCommand(
       }
       importanceWeight = parsed;
     }
+    let maxTokens: number | undefined;
+    const rawMaxTokens = stringOption(args, "--max-tokens");
+    if (rawMaxTokens !== undefined) {
+      const trimmed = rawMaxTokens.trim();
+      const parsed = Number(trimmed);
+      if (
+        !trimmed ||
+        !Number.isInteger(parsed) ||
+        parsed < 1 ||
+        !Number.isSafeInteger(parsed)
+      ) {
+        console.error(
+          chalk.red("Error: --max-tokens requires a positive integer")
+        );
+        process.exitCode = 1;
+        return;
+      }
+      maxTokens = parsed;
+    }
 
     const category =
       typeof args["--category"] === "string" ? args["--category"] : undefined;
@@ -1045,7 +1076,7 @@ export async function handleMemoryCommand(
     const service = new MemoryService({ dbPath, projectRoot });
     try {
       const allScopes = Boolean(args["--all-scopes"]);
-      const results = service.search({
+      const rawResults = service.search({
         query: query.trim(),
         category,
         limit,
@@ -1057,19 +1088,55 @@ export async function handleMemoryCommand(
         importanceWeight,
         explain,
       });
+      const bounded =
+        maxTokens !== undefined
+          ? applySearchBudget(rawResults, {
+              query: query.trim(),
+              maxTokens,
+            })
+          : null;
+      const results = bounded ? bounded.results : rawResults;
 
       if (args["--json"]) {
-        console.log(JSON.stringify(results, null, 2));
+        if (bounded) {
+          console.log(
+            JSON.stringify(
+              {
+                maxTokens: bounded.maxTokens,
+                usedTokens: bounded.usedTokens,
+                truncated: bounded.truncated,
+                results: bounded.results,
+              },
+              null,
+              2
+            )
+          );
+        } else {
+          console.log(JSON.stringify(results, null, 2));
+        }
         return;
       }
 
       if (results.length === 0) {
-        console.log(`No observations found matching "${query.trim()}".`);
+        if (bounded && bounded.truncated) {
+          console.log(
+            `No observations fit within the ${bounded.maxTokens}-token evidence budget for "${query.trim()}".`
+          );
+        } else {
+          console.log(`No observations found matching "${query.trim()}".`);
+        }
         return;
       }
 
       if (asOf) {
         console.log(chalk.dim(`As of: ${asOf}`));
+      }
+      if (bounded) {
+        console.log(
+          chalk.dim(
+            `Evidence budget: ${bounded.maxTokens} tokens (used ${bounded.usedTokens}${bounded.truncated ? ", truncated" : ""})`
+          )
+        );
       }
       console.log(
         chalk.bold(
@@ -1102,6 +1169,9 @@ export async function handleMemoryCommand(
           if (obs.entityBoost !== undefined) {
             parts.push(`entityBoost: ${obs.entityBoost.toFixed(4)}`);
           }
+          if (obs.truncated !== undefined) {
+            parts.push(`truncated: ${obs.truncated}`);
+          }
           parts.push(`score: ${score.toFixed(4)}`);
           console.log(`  ${chalk.dim(parts.join("  "))}`);
         }
@@ -1114,9 +1184,11 @@ export async function handleMemoryCommand(
         }
 
         const preview =
-          obs.content.length > 150
-            ? `${obs.content.slice(0, 147)}...`
-            : obs.content;
+          maxTokens !== undefined
+            ? obs.content
+            : obs.content.length > 150
+              ? `${obs.content.slice(0, 147)}...`
+              : obs.content;
         console.log(`  ${chalk.white(preview.replace(/\n/g, " "))}`);
 
         if (obs.entities && obs.entities.length > 0) {

@@ -5,6 +5,7 @@ export * from "./expired-maintenance.js";
 export * from "./conflict-detection.js";
 export * from "./scope-precedence.js";
 export * from "./search-ranking.js";
+export * from "./search-budget.js";
 export * from "./as-of.js";
 export * from "./observation-metadata.js";
 export * from "./kernel.js";

@@ -27,10 +27,10 @@ Usage:
         [--home <dir>] [--project <dir>] [--out <dir>] [--pooled] [--keep-project] [--json]
   node bench/memory-retrieval/run.mjs eval --dataset <dataset.json> --out <dir>
         [--home <dir>] [--project <dir>] [--k <1..20>] [--kernel-budget <tokens>]
-        [--model <label>] [--pooled] [--keep-project] [--json]
+        [--max-tokens <tokens>] [--model <label>] [--pooled] [--keep-project] [--json]
   node bench/memory-retrieval/run.mjs all --dataset <dataset.json> --out <dir>
         [--home <dir>] [--project <dir>] [--k <1..20>] [--kernel-budget <tokens>]
-        [--model <label>] [--pooled] [--keep-project] [--json]
+        [--max-tokens <tokens>] [--model <label>] [--pooled] [--keep-project] [--json]
   node bench/memory-retrieval/run.mjs help
 
 Dataset format: LongMemEval-S JSON array of questions with question_id, question,
@@ -69,6 +69,8 @@ Options:
   --k <n>                Top-k for search ranking, integer 1..20 (default ${DEFAULT_K})
   --kernel-budget <n>    memory kernel token budget (default ${DEFAULT_KERNEL_BUDGET})
   --budget <n>           Alias of --kernel-budget
+  --max-tokens <n>       Cap injected search evidence to n estimated tokens
+                         (positive integer; default: unlimited)
   --model <label>        Ranking model label written to results.json (default ${RANKING_MODEL_ID})
   --pooled               Use the legacy pooled-corpus protocol instead of per-question
   --per-question         Explicitly select the default per-question protocol
@@ -162,6 +164,48 @@ export function estimateSearchContextTokens(results) {
     bytes += Buffer.byteLength(entry, "utf8");
   });
   return { bytes, tokens: Math.ceil(bytes / 4) };
+}
+
+export function normalizeAnswerText(value) {
+  return String(value ?? "").replace(/\s+/g, " ").trim().toLocaleLowerCase();
+}
+
+export function extractAnswerTerms(answer) {
+  const normalized = normalizeAnswerText(answer);
+  if (!normalized) return [];
+  const seen = new Set();
+  const terms = [];
+  for (const match of normalized.matchAll(/[\p{L}\p{N}]+/gu)) {
+    const term = match[0];
+    if (!term || seen.has(term)) continue;
+    seen.add(term);
+    terms.push(term);
+  }
+  return terms;
+}
+
+function answerTermPresent(evidence, term) {
+  if (!term) return false;
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}([^\\p{L}\\p{N}]|$)`, "u").test(
+    evidence
+  );
+}
+
+export function computeAnswerPresence(evidenceText, answer) {
+  const evidence = normalizeAnswerText(evidenceText);
+  const answerText = normalizeAnswerText(answer);
+  const terms = extractAnswerTerms(answerText);
+  let matched = 0;
+  for (const term of terms) {
+    if (answerTermPresent(evidence, term)) matched += 1;
+  }
+  return {
+    answerStringPresent:
+      answerText.length > 0 && evidence.includes(answerText) ? 1 : 0,
+    answerTermPresent: matched > 0 ? 1 : 0,
+    answerTermCoverage: terms.length > 0 ? matched / terms.length : 0,
+  };
 }
 
 /**
@@ -741,6 +785,12 @@ const METRIC_DEFINITIONS = {
   evidenceCoverageAtK:
     "Unique evidence sessions present in top-k divided by the number of answer_session_ids.",
   injectedTokens: `${SEARCH_CONTEXT_RULE}`,
+  answerStringPresence:
+    "1 when the normalized question answer string appears in the returned top-k evidence content, else 0; aggregated as the mean.",
+  answerTermPresence:
+    "1 when at least one normalized answer term appears in the returned top-k evidence content, else 0; aggregated as the mean.",
+  answerTermCoverage:
+    "Fraction of normalized answer terms present in the returned top-k evidence content; aggregated as the mean.",
   baselines: {
     fullHaystackDump:
       "Per-question complete haystack serialized as role/content transcripts; tokens = ceil(UTF-8 bytes / 4) accumulated incrementally without joining the transcript; evidence coverage is 1.0 by construction (answer_session_ids are selected from that haystack) and is reported as N/A.",
@@ -784,9 +834,14 @@ function evaluateQuestionOnService({
   kernelInfo,
   kernelBudget,
   mode,
+  maxTokens = null,
 }) {
   const started = clock();
-  const results = service.search({ query: question.question, limit: k });
+  const searchOptions = { query: question.question, limit: k };
+  if (maxTokens !== null && maxTokens !== undefined) {
+    searchOptions.maxTokens = maxTokens;
+  }
+  const results = service.search(searchOptions);
   const latencyMs = clock() - started;
 
   const top = results.slice(0, k);
@@ -806,6 +861,8 @@ function evaluateQuestionOnService({
     k,
   });
   const injected = estimateSearchContextTokens(top);
+  const evidenceText = top.map((result) => result.content ?? "").join("\n");
+  const answerPresence = computeAnswerPresence(evidenceText, question.answer);
   const dump = estimateHaystackDump(dataset, question);
 
   let memoryKernel;
@@ -853,6 +910,9 @@ function evaluateQuestionOnService({
         evidenceHits: metrics.evidenceHits,
         evidenceCoverageAtK: roundNumber(metrics.evidenceCoverageAtK),
         firstEvidenceRank: metrics.firstEvidenceRank,
+        answerStringPresent: answerPresence.answerStringPresent,
+        answerTermPresent: answerPresence.answerTermPresent,
+        answerTermCoverage: roundNumber(answerPresence.answerTermCoverage),
         injectedTokens: injected.tokens,
         returnedBytes: injected.bytes,
       },
@@ -970,6 +1030,15 @@ function buildAggregate({
     evidenceCoverageAtK: roundNumber(
       mean(perQuestion.map((question) => question.metrics.evidenceCoverageAtK))
     ),
+    answerStringPresence: roundNumber(
+      mean(perQuestion.map((question) => question.metrics.answerStringPresent))
+    ),
+    answerTermPresence: roundNumber(
+      mean(perQuestion.map((question) => question.metrics.answerTermPresent))
+    ),
+    answerTermCoverage: roundNumber(
+      mean(perQuestion.map((question) => question.metrics.answerTermCoverage))
+    ),
     injectedTokens: tokenStats(injectedTokensList),
     baselines: {
       fullHaystackDump: {
@@ -1004,6 +1073,7 @@ function buildResults({
   briefWhole,
   kernelWhole,
   kernelBudget,
+  maxTokens = null,
 }) {
   const aggregate = buildAggregate({
     mode,
@@ -1028,6 +1098,7 @@ function buildResults({
     mode,
     dataset: datasetInfo,
     k,
+    maxTokens: maxTokens ?? null,
     rankingModel: modelName,
     ranking: {
       implementation: "MemoryService.search",
@@ -1053,6 +1124,7 @@ export function evaluatePooledDataset({
   kernelBudget = DEFAULT_KERNEL_BUDGET,
   modelName = RANKING_MODEL_ID,
   clock = () => performance.now(),
+  maxTokens = null,
 }) {
   const briefEstimate = estimateFullBriefTokens(service);
   let kernelInfo;
@@ -1089,6 +1161,7 @@ export function evaluatePooledDataset({
       kernelInfo,
       kernelBudget,
       mode: MODE_POOLED,
+      maxTokens,
     });
     latencySamples.push(evaluated.latencyMs);
     perQuestion.push(evaluated.record);
@@ -1129,6 +1202,7 @@ export function evaluatePooledDataset({
     briefWhole: briefEstimate,
     kernelWhole: kernelInfo,
     kernelBudget,
+    maxTokens,
   });
 
   return {
@@ -1204,6 +1278,7 @@ function runPerQuestionDataset({
   kernelBudget = DEFAULT_KERNEL_BUDGET,
   modelName = RANKING_MODEL_ID,
   clock = () => performance.now(),
+  maxTokens = null,
 }) {
   if (!api || typeof api.MemoryService !== "function") {
     throw new Error(
@@ -1292,6 +1367,7 @@ function runPerQuestionDataset({
           kernelInfo,
           kernelBudget,
           mode: MODE_PER_QUESTION,
+          maxTokens,
         });
         latencySamples.push(evaluated.latencyMs);
         perQuestion.push(evaluated.record);
@@ -1345,6 +1421,7 @@ function runPerQuestionDataset({
     briefWhole: null,
     kernelWhole: { available: true, reason: null },
     kernelBudget,
+    maxTokens,
   });
 
   return {
@@ -1454,6 +1531,11 @@ export function renderResultsMarkdown(results, timing) {
     );
   }
   lines.push(`- **Top-k**: ${k}`);
+  if (results.maxTokens !== null && results.maxTokens !== undefined) {
+    lines.push(
+      `- **Search evidence budget**: ${results.maxTokens} estimated tokens (\`--max-tokens\`)`
+    );
+  }
   lines.push(
     `- **Ranking model**: \`${results.rankingModel}\` — ${results.ranking.description}`
   );
@@ -1494,6 +1576,15 @@ export function renderResultsMarkdown(results, timing) {
     "- **Injected tokens**: top-k results are rendered as `[rank] topicKey\\ntitle\\ncontent` joined by blank lines; tokens = `ceil(UTF-8 bytes / 4)`."
   );
   lines.push(
+    "- **Answer string presence**: 1 when the normalized question answer string appears in the returned top-k evidence content, else 0; averaged over questions."
+  );
+  lines.push(
+    "- **Answer term presence**: 1 when at least one normalized answer term appears in the returned top-k evidence content, else 0; averaged over questions."
+  );
+  lines.push(
+    "- **Answer term coverage**: fraction of normalized answer terms present in the returned top-k evidence content; averaged over questions."
+  );
+  lines.push(
     "- **Latency p50/p95**: nearest-rank percentiles of `MemoryService.search()` call time over the questions."
   );
   lines.push(
@@ -1527,6 +1618,15 @@ export function renderResultsMarkdown(results, timing) {
   );
   lines.push(
     `| Injected tokens total | ${formatInteger(aggregate.injectedTokens.total)} |`
+  );
+  lines.push(
+    `| Answer string presence | ${formatMetric(aggregate.answerStringPresence)} |`
+  );
+  lines.push(
+    `| Answer term presence | ${formatMetric(aggregate.answerTermPresence)} |`
+  );
+  lines.push(
+    `| Answer term coverage (mean) | ${formatMetric(aggregate.answerTermCoverage)} |`
   );
   if (timing?.query) {
     lines.push(
@@ -1572,8 +1672,8 @@ export function renderResultsMarkdown(results, timing) {
 
   lines.push("", `## Per-question retrieval (k=${k})`, "");
   lines.push(
-    `| Question ID | Question | Answer sessions | Retrieved top-${k} | Recall@${k} | MRR | Precision@${k} | Injected tokens | Latency (ms) |`,
-    "|---|---|---|---|---:|---:|---:|---:|---:|"
+    `| Question ID | Question | Answer sessions | Retrieved top-${k} | Recall@${k} | MRR | Precision@${k} | Injected tokens | Answer string | Answer term cov. | Latency (ms) |`,
+    "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|"
   );
   for (const question of results.perQuestion) {
     const retrieved = question.retrieved
@@ -1583,7 +1683,7 @@ export function renderResultsMarkdown(results, timing) {
       ? formatMetric(latencyByQuestion.get(question.questionId), 3)
       : "—";
     lines.push(
-      `| ${escapeCell(question.questionId)} | ${truncateCell(question.question, 60)} | ${escapeCell(question.answerSessionIds.join(", "))} | ${escapeCell(retrieved)} | ${formatMetric(question.metrics.recallAtK)} | ${formatMetric(question.metrics.mrr)} | ${formatMetric(question.metrics.precisionAtK)} | ${formatInteger(question.metrics.injectedTokens)} | ${latency} |`
+      `| ${escapeCell(question.questionId)} | ${truncateCell(question.question, 60)} | ${escapeCell(question.answerSessionIds.join(", "))} | ${escapeCell(retrieved)} | ${formatMetric(question.metrics.recallAtK)} | ${formatMetric(question.metrics.mrr)} | ${formatMetric(question.metrics.precisionAtK)} | ${formatInteger(question.metrics.injectedTokens)} | ${formatMetric(question.metrics.answerStringPresent, 0)} | ${formatMetric(question.metrics.answerTermCoverage)} | ${latency} |`
     );
   }
 
@@ -1635,6 +1735,7 @@ export function parseCliArgs(argv) {
     out: null,
     k: DEFAULT_K,
     kernelBudget: DEFAULT_KERNEL_BUDGET,
+    maxTokens: null,
     model: RANKING_MODEL_ID,
     json: false,
     help: false,
@@ -1649,6 +1750,7 @@ export function parseCliArgs(argv) {
     "--k": "k",
     "--kernel-budget": "kernelBudget",
     "--budget": "kernelBudget",
+    "--max-tokens": "maxTokens",
     "--model": "model",
   };
 
@@ -1730,6 +1832,20 @@ export function parseCliArgs(argv) {
     );
   }
   options.kernelBudget = kernelBudget;
+
+  if (options.maxTokens !== null) {
+    const maxTokens = Number(options.maxTokens);
+    if (
+      !Number.isInteger(maxTokens) ||
+      maxTokens < 1 ||
+      !Number.isSafeInteger(maxTokens)
+    ) {
+      throw new HarnessUsageError(
+        `--max-tokens must be a positive integer (got ${JSON.stringify(options.maxTokens)})`
+      );
+    }
+    options.maxTokens = maxTokens;
+  }
 
   if (typeof options.model !== "string" || !options.model.trim()) {
     throw new HarnessUsageError("--model requires a non-empty label");
@@ -1950,6 +2066,7 @@ function runEvalCommand(options, api) {
         k: options.k,
         kernelBudget: options.kernelBudget,
         modelName: options.model,
+        maxTokens: options.maxTokens,
       });
       const timing = buildTimingPayload(
         dataset,
@@ -1982,6 +2099,7 @@ function runEvalCommand(options, api) {
     k: options.k,
     kernelBudget: options.kernelBudget,
     modelName: options.model,
+    maxTokens: options.maxTokens,
   });
   const timing = buildPerQuestionTiming(
     dataset,
@@ -2037,6 +2155,7 @@ function runAllCommand(options, api) {
         k: options.k,
         kernelBudget: options.kernelBudget,
         modelName: options.model,
+        maxTokens: options.maxTokens,
       });
       const timing = buildTimingPayload(
         dataset,
@@ -2086,6 +2205,7 @@ function runAllCommand(options, api) {
     k: options.k,
     kernelBudget: options.kernelBudget,
     modelName: options.model,
+    maxTokens: options.maxTokens,
   });
   const totalDurationMs = performance.now() - started;
   const timing = buildPerQuestionTiming(

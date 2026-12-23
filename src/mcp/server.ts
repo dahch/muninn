@@ -323,6 +323,18 @@ export const MuninnSearchSchema = z.object({
     .min(0, "importanceWeight must be non-negative")
     .nullish()
     .describe("Importance boost weight (default 0.15, snake_case)"),
+  maxTokens: z
+    .number()
+    .int("maxTokens must be an integer")
+    .positive("maxTokens must be positive")
+    .nullish()
+    .describe("Cap returned evidence to this many estimated tokens (chars/4)"),
+  max_tokens: z
+    .number()
+    .int("maxTokens must be an integer")
+    .positive("maxTokens must be positive")
+    .nullish()
+    .describe("Cap returned evidence to this many estimated tokens (snake_case)"),
 });
 
 export type MuninnSearchInput = z.infer<typeof MuninnSearchSchema>;
@@ -1457,6 +1469,8 @@ const NUMERIC_ARG_KEYS = new Set([
   "importance",
   "importanceWeight",
   "importance_weight",
+  "maxTokens",
+  "max_tokens",
 ]);
 
 const BOOLEAN_ARG_KEYS = new Set([
@@ -1576,6 +1590,12 @@ export function normalizeArgs(
     normalized.importanceWeight === undefined
   ) {
     normalized.importanceWeight = normalized.importance_weight;
+  }
+  if (
+    normalized.max_tokens !== undefined &&
+    normalized.maxTokens === undefined
+  ) {
+    normalized.maxTokens = normalized.max_tokens;
   }
   if (
     normalized.tsconfig !== undefined &&

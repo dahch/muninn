@@ -4,6 +4,16 @@
 
 ### Added
 
+- **Budgeted search evidence (`--max-tokens`).** `muninn memory search --max-tokens <N>` (and MCP
+  `muninn_search` `maxTokens`/`max_tokens`) caps the evidence returned across all results to `N`
+  estimated tokens (`chars/4`). Result bodies are split into paragraph/message chunks; chunks
+  containing query terms are selected first, content cut by the budget ends with `[truncated]`, and
+  bounded results carry a `truncated` flag. With `--max-tokens --json`, the CLI emits
+  `{ maxTokens, usedTokens, truncated, results }`; without the flag the existing array output and
+  full content are unchanged. A budget too small for any result returns an empty list with exit
+  code 0, invalid budgets exit 1, and `--explain` includes the truncation state. The
+  memory-retrieval benchmark adds `--max-tokens` and reports injected tokens, recall/MRR and
+  answer-string/answer-term presence in returned evidence. No new dependencies.
 - **Observation importance, expiry and pruning (schema v9).** `observations` gains
   `importance INTEGER NOT NULL DEFAULT 3 CHECK(importance BETWEEN 1 AND 5)` and `expires_at TEXT NULL`
   (ISO UTC). The idempotent v9 migration preserves existing rows, links, indexes, triggers and FTS data,
