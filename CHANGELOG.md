@@ -124,20 +124,10 @@
 
 ### Fixed
 
-- **Sentence-level evidence packing for `--max-tokens`.** Budgeted search now splits paragraphs and
-  messages into sentences with safe separators (no breaks inside abbreviations such as
-  `Mr.`/`Dr.`/`St.`/`No.`/`Fig.`/`Jr.`/`e.g.`/`p.ej.` or dotted acronyms such as `U.S.`/`U.K.`,
-  decimals or versions, URLs/emails/domains, or nested fenced code blocks tracked by fence length),
-  chooses the best sentence by query-term density (`score/chars`, tie-broken by order), and grows a
-  single contiguous window forward/backward while it fits. It emits at most one partial sentence per
-  content, only when no scored whole sentence fits, cutting solely at word boundaries with a
-  24-character minimum and avoiding trailing abbreviations; giant single-sentence partials use a
-  centered query excerpt marked with `… ` / ` …`, and tiny budgets omit the result instead of
-  returning an unrelated unscored sentence. Leading `user:`/`assistant:` role prefixes are prepended
-  when a window starts inside a message and propagate across blank-line continuation paragraphs;
-  list items and fence neighbors keep newline joiners. Selected content keeps original order, a single
-  trailing `[truncated]` marker (not duplicated when the body already ends with it), and the
-  `chars/4` budget invariant. No new dependencies.
+- **Reverted sentence-level evidence packing (`--max-tokens`).** Reverts #24 to the fair-share
+  chunk-based evidence selection after LongMemEval-S (500 questions, per-question `k=5`) measured
+  answer-term coverage falling from 0.643 to 0.463 at 1024 tokens (0.731 to 0.590 at 2048, 0.528 to
+  0.330 at 512) while recall@5 (0.964) and MRR@5 (0.894) were unchanged. No new dependencies.
 - **Fair-share `--max-tokens` evidence allocation.** `memory search --max-tokens` (and
   `muninn_search` `maxTokens`/`max_tokens`) no longer lets the first result consume the whole cap:
   each of the `k` results reserves a minimum quota (default 7 estimated tokens; optional
