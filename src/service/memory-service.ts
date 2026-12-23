@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { assertDocPath } from "../util/path-safety.js";
 import { plural } from "../util/plural.js";
 import { MAX_SEARCH_TERMS, planSearchQuery } from "./search-plan.js";
+import { ObservationBm25Scorer } from "./observation-bm25.js";
 import {
   applySearchBudget,
   resolveSearchMaxTokens,
@@ -2835,6 +2836,8 @@ export class MemoryService implements IMemoryService {
   private readonly isDbOwned: boolean;
   private readonly _context: ProjectContext;
   private readonly _env: NodeJS.ProcessEnv;
+  private _obsBm25: { scorer: ObservationBm25Scorer | null; signature: string } | null =
+    null;
 
   constructor(options?: MemoryServiceOptions) {
     const env = options?.env ?? process.env;
@@ -3964,12 +3967,43 @@ export class MemoryService implements IMemoryService {
    * Execute one FTS tier. A fatal SQLite error propagates; a malformed query or a
    * recoverable error yields no rows so the other tier still gets a chance.
    */
+  private observationBm25Scorer(): ObservationBm25Scorer | null {
+    let signature = "0:0";
+    try {
+      const changes = this._db
+        .prepare("SELECT total_changes() AS c")
+        .get() as { c: number };
+      let dataVersion = 0;
+      try {
+        dataVersion = Number(this._db.pragma("data_version", { simple: true }) ?? 0);
+      } catch {
+        dataVersion = 0;
+      }
+      signature = `${changes.c}:${dataVersion}`;
+    } catch {
+      signature = "0:0";
+    }
+    if (this._obsBm25 && this._obsBm25.signature === signature) {
+      return this._obsBm25.scorer;
+    }
+    let scorer: ObservationBm25Scorer | null = null;
+    try {
+      scorer = new ObservationBm25Scorer(this._db);
+    } catch {
+      scorer = null;
+    }
+    this._obsBm25 = { scorer, signature };
+    return scorer;
+  }
+
   private runFtsQuery(
     fts: string,
     filter: SearchFilter,
     limit: number,
     table: "observations_fts" | "observations_trigram" = "observations_fts"
   ): { rows: SearchRow[]; failed: boolean } {
+    const customScorer =
+      table === "observations_fts" ? this.observationBm25Scorer() : null;
     const conditions: string[] = [`${table} MATCH ?`];
     const params: (string | number)[] = [fts];
 
@@ -4001,8 +4035,6 @@ export class MemoryService implements IMemoryService {
         params.push(...expiry.params);
       }
     }
-    params.push(limit);
-
     const supersedesColumn = observationColumnOrNull(this._db, "supersedes", "o");
     const importanceColumn = observationColumnOrNull(this._db, "importance", "o");
     const expiresColumn = observationColumnOrNull(this._db, "expires_at", "o");
@@ -4022,17 +4054,38 @@ export class MemoryService implements IMemoryService {
         o.created_at,
         o.updated_at,
         ${successorCreatedAtExpr("o")},
-        bm25(${table}) AS rank
+        ${customScorer ? "o.rowid AS __rowid," : ""}
+        ${customScorer ? "0 AS rank" : `bm25(${table}) AS rank`}
       FROM ${table}
       JOIN observations o ON o.rowid = ${table}.rowid
       WHERE ${conditions.join(" AND ")}
-      ORDER BY rank ASC
-      LIMIT ?
+      ${customScorer ? "" : "ORDER BY rank ASC"}
+      ${customScorer ? "" : "LIMIT ?"}
     `;
+    const queryParams = customScorer ? params : [...params, limit];
 
     try {
+      const rawRows = this._db
+        .prepare<any[], SearchRow & { __rowid?: number }>(sql)
+        .all(...queryParams);
+      if (!customScorer) {
+        return { rows: rawRows, failed: false };
+      }
+      const scoreDoc = customScorer.scoreQuery(fts);
+      const scored = rawRows.map((row) => {
+        const rowid = row.__rowid ?? 0;
+        return { rowid, rank: scoreDoc(rowid), row };
+      });
+      scored.sort((left, right) =>
+        left.rank !== right.rank
+          ? left.rank - right.rank
+          : left.rowid - right.rowid
+      );
       return {
-        rows: this._db.prepare<any[], SearchRow>(sql).all(...params),
+        rows: scored.slice(0, limit).map(({ rank, row }) => {
+          delete row.__rowid;
+          return { ...row, rank };
+        }),
         failed: false,
       };
     } catch (err: unknown) {

@@ -124,6 +124,15 @@
 
 ### Fixed
 
+- **Tuned observation BM25 length normalization (`b=0.25`, `k1=2.0`).** SQLite FTS5's built-in
+  `bm25()` hardcodes `k1=1.2` and `b=0.75` and exposes no SQL parameters. A dependency-free
+  `fts5vocab`-backed scorer now applies `b=0.25`, `k1=2.0` to observation search (handoffs keep the
+  built-in function), with cache invalidation on writes. LongMemEval-S (500 questions,
+  per-question `k=5`, 1024 tokens, reused ingest) sweep at `k1=1.2`: `b=0.0` recall 0.974 / MRR
+  0.9058 / coverage 0.7053, `b=0.25` 0.970 / 0.9003 / 0.7103, `b=0.5` 0.968 / 0.9009 / 0.7056,
+  baseline `b=0.75` 0.964 / 0.8956 / 0.7001, `b=1.0` 0.960 / 0.8932 / 0.6983; with `k1=2.0` the
+  selected `b=0.25` variant reaches recall@5 0.974, MRR@5 0.9064 and answer-term coverage 0.7055
+  (tokens mean 1004.8, max 1022, within 1024). No new dependencies.
 - **Normalized search query terms and capped query plans at 12 terms.** `extractSearchTerms` now
   lowercases terms, strips diacritics, normalizes edge and word-splitting punctuation/symbols while
   preserving emails, URLs, hashtags, paths, contractions and underscore/hyphen identifiers, drops
