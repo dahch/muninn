@@ -686,11 +686,20 @@ describe("memory retrieval benchmark harness", () => {
     expect(results.aggregate.answerTermPresence).toBe(1);
     expect(results.aggregate.answerTermCoverage).toBe(1);
     expect(results.aggregate.injectedTokens.max).toBeLessThanOrEqual(30);
+    expect(results.aggregate.ranking.recallAtK).toBe(1);
+    expect(results.aggregate.ranking.injectedTokens.mean).toBeGreaterThan(0);
+    expect(results.aggregate.ranking.returnedResults.max).toBe(5);
     for (const question of results.perQuestion) {
       expect(question.metrics.injectedTokens).toBeLessThanOrEqual(30);
       expect(question.metrics.answerStringPresent).toBe(1);
       expect(question.metrics.answerTermPresent).toBe(1);
       expect(question.metrics.answerTermCoverage).toBe(1);
+      expect(question.metrics.returnedResults).toBe(1);
+      expect(question.ranking.metrics.returnedResults).toBeGreaterThan(1);
+      expect(question.ranking.retrieved).toHaveLength(
+        question.ranking.metrics.returnedResults
+      );
+      expect(question.ranking.metrics.recallAtK).toBe(1);
     }
     const markdown = fs.readFileSync(
       path.join(outDir, "results.md"),
@@ -699,6 +708,118 @@ describe("memory retrieval benchmark harness", () => {
     expect(markdown).toContain("Search evidence budget");
     expect(markdown).toContain("Answer string presence");
     expect(markdown).toContain("Answer term coverage");
+    expect(markdown).toContain("Ranking vs budgeted evidence");
+    expect(markdown).toContain("Ranking reference (maxTokens disabled)");
+    expect(markdown).toContain("Budgeted evidence (maxTokens 30)");
+  });
+
+  it("distinguishes unbudgeted ranking recall@k from budgeted evidence coverage", () => {
+    const dataset = retrieval.parseLongMemEval(
+      [
+        {
+          question_id: "rank-vs-budget",
+          question: "alpha",
+          answer: "beta",
+          haystack_session_ids: ["distractor", "answer-session"],
+          haystack_sessions: [
+            [{ role: "user", content: "alpha alpha alpha" }],
+            [
+              {
+                role: "user",
+                content:
+                  "the alpha answer is beta and this is a longer session with extra context words",
+              },
+            ],
+          ],
+          answer_session_ids: ["answer-session"],
+        },
+      ],
+      { name: "rank-vs-budget.json" }
+    );
+    const home = path.join(tempDir, "rank-home");
+    const projectBase = path.join(tempDir, "rank-projects");
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(projectBase, { recursive: true });
+    const env = { ...process.env, MUNINN_HOME: home };
+    delete env.MUNINN_LEGACY_STORAGE;
+
+    const { results } = retrieval.evaluatePerQuestionDataset({
+      dataset,
+      api: muninn,
+      env,
+      projectBase,
+      k: 2,
+      kernelBudget: 2000,
+      maxTokens: 24,
+    });
+
+    expect(results.maxTokens).toBe(24);
+    expect(results.aggregate.recallAtK).toBe(0);
+    expect(results.aggregate.ranking.recallAtK).toBe(1);
+    expect(results.aggregate.answerTermPresence).toBe(0);
+    expect(results.aggregate.ranking.answerTermPresence).toBe(1);
+    expect(results.aggregate.returnedResults.max).toBe(1);
+    expect(results.aggregate.ranking.returnedResults.max).toBe(2);
+
+    const question = results.perQuestion[0]!;
+    expect(question.metrics.returnedResults).toBe(1);
+    expect(question.metrics.injectedTokens).toBeLessThanOrEqual(24);
+    expect(question.retrieved.map((entry) => entry.sessionId)).toEqual([
+      "distractor",
+    ]);
+    expect(question.ranking.metrics.returnedResults).toBe(2);
+    expect(question.ranking.metrics.recallAtK).toBe(1);
+    expect(question.ranking.metrics.firstEvidenceRank).toBe(2);
+    expect(question.ranking.retrieved.map((entry) => entry.sessionId)).toEqual([
+      "distractor",
+      "answer-session",
+    ]);
+
+    const markdown = retrieval.renderResultsMarkdown(results, {
+      query: { p50Ms: 0, p95Ms: 0 },
+    });
+    expect(markdown).toContain("## Ranking vs budgeted evidence");
+    expect(markdown).toContain("Ranking reference (maxTokens disabled)");
+    expect(markdown).toContain("Budgeted evidence (maxTokens 24)");
+    expect(markdown).toContain(
+      `| Recall@2 | ${(1).toFixed(3)} | ${(0).toFixed(3)} |`
+    );
+  });
+
+  it("keeps every ranked result when the budget is generous", () => {
+    const dataset = retrieval.loadDataset(FIXTURE);
+    const home = path.join(tempDir, "generous-home");
+    const projectBase = path.join(tempDir, "generous-projects");
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(projectBase, { recursive: true });
+    const env = { ...process.env, MUNINN_HOME: home };
+    delete env.MUNINN_LEGACY_STORAGE;
+
+    const { results } = retrieval.evaluatePerQuestionDataset({
+      dataset,
+      api: muninn,
+      env,
+      projectBase,
+      k: 5,
+      kernelBudget: 2000,
+      maxTokens: 512,
+    });
+
+    expect(results.aggregate.recallAtK).toBe(1);
+    expect(results.aggregate.ranking.recallAtK).toBe(1);
+    expect(results.aggregate.injectedTokens.max).toBeLessThanOrEqual(512);
+    expect(
+      results.perQuestion.some((question) => question.metrics.returnedResults > 1)
+    ).toBe(true);
+    for (const question of results.perQuestion) {
+      expect(question.metrics.returnedResults).toBe(
+        question.ranking.metrics.returnedResults
+      );
+      expect(question.metrics.recallAtK).toBe(
+        question.ranking.metrics.recallAtK
+      );
+      expect(question.metrics.injectedTokens).toBeLessThanOrEqual(512);
+    }
   });
 
   it("rejects invalid k and missing --out with usage exit code 2", () => {

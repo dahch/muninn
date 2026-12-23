@@ -4,10 +4,15 @@ import { extractSearchTerms } from "./search-plan.js";
 export const SEARCH_TRUNCATION_MARKER = "[truncated]";
 export const SEARCH_MAX_TOKENS_RULE =
   "a positive integer number of tokens (e.g. --max-tokens 500)";
+export const DEFAULT_MIN_TOKENS_PER_RESULT = 7;
 
 export interface SearchBudgetOptions {
   query: string;
   maxTokens: number;
+  /** Target number of results to keep (defaults to results.length). */
+  k?: number;
+  /** Minimum estimated tokens reserved per kept result (default 7). */
+  minTokensPerResult?: number;
 }
 
 export interface SearchBudgetResult {
@@ -33,6 +38,24 @@ export function resolveSearchMaxTokens(value: unknown): number {
       typeof value === "string" ? JSON.stringify(value) : String(value);
     throw new Error(
       `maxTokens must be ${SEARCH_MAX_TOKENS_RULE} (got ${shown})`
+    );
+  }
+  return value;
+}
+
+export function resolveMinTokensPerResult(value: unknown): number {
+  if (value === undefined || value === null) {
+    return DEFAULT_MIN_TOKENS_PER_RESULT;
+  }
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    !Number.isInteger(value) ||
+    value <= 0 ||
+    !Number.isSafeInteger(value)
+  ) {
+    throw new Error(
+      `minTokensPerResult must be a positive integer (got ${String(value)})`
     );
   }
   return value;
@@ -119,6 +142,51 @@ function scoreChunk(text: string, terms: string[]): number {
     }
   }
   return distinct * 1000 + occurrences;
+}
+
+function normalizedQueryTerms(terms: string[]): string[] {
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const term of terms) {
+    const needle = term.trim().toLocaleLowerCase();
+    if (!needle || seen.has(needle)) continue;
+    seen.add(needle);
+    normalized.push(needle);
+  }
+  return normalized;
+}
+
+function queryTermWeight(content: string, terms: string[]): number {
+  if (terms.length === 0) return 1;
+  const contentLower = content.toLocaleLowerCase();
+  let contentMatches = 0;
+  for (const term of terms) {
+    if (contentLower.includes(term)) contentMatches += 1;
+  }
+  let bestChunkMatches = 0;
+  for (const chunk of splitIntoChunks(content)) {
+    const lower = chunk.text.toLocaleLowerCase();
+    let matches = 0;
+    for (const term of terms) {
+      if (lower.includes(term)) matches += 1;
+    }
+    if (matches > bestChunkMatches) bestChunkMatches = matches;
+  }
+  const total = terms.length;
+  return (
+    1 +
+    0.5 * (contentMatches / total) +
+    0.5 * (bestChunkMatches / total)
+  );
+}
+
+function scoreWeight(score: number | undefined, maxScore: number): number {
+  const value =
+    typeof score === "number" && Number.isFinite(score)
+      ? Math.max(0, score)
+      : 0;
+  const normalized = maxScore > 0 ? Math.min(1, value / maxScore) : 0;
+  return 1 + 0.5 * normalized;
 }
 
 function cutAtWordBoundary(text: string, maxChars: number): string {
@@ -250,8 +318,12 @@ function fitContent(
   return { content: `${body}${suffix}`, truncated: true };
 }
 
+function renderBudgetPrefix(result: SearchResult, index: number): string {
+  return `[${index + 1}] ${result.topic_key ?? ""}\n${result.title ?? ""}\n`;
+}
+
 function renderBudgetEntry(result: SearchResult, index: number): string {
-  return `[${index + 1}] ${result.topic_key ?? ""}\n${result.title ?? ""}\n${result.content ?? ""}`;
+  return `${renderBudgetPrefix(result, index)}${result.content ?? ""}`;
 }
 
 function renderedSearchChars(results: SearchResult[]): number {
@@ -267,30 +339,184 @@ export function estimateSearchContextTokens(results: SearchResult[]): number {
   return Math.ceil(renderedSearchChars(results) / 4);
 }
 
+interface BudgetCandidate {
+  result: SearchResult;
+  order: number;
+  content: string;
+  contentLength: number;
+  minChars: number;
+  weight: number;
+}
+
+function allocateContentChars(
+  candidates: BudgetCandidate[],
+  contentPool: number
+): number[] {
+  const allocations = candidates.map((candidate) => candidate.minChars);
+  const capacities = candidates.map((candidate) =>
+    Math.max(0, candidate.contentLength - candidate.minChars)
+  );
+  const minTotal = allocations.reduce((total, value) => total + value, 0);
+  const totalCapacity = capacities.reduce((total, value) => total + value, 0);
+  let remaining = Math.min(
+    Math.max(0, contentPool - minTotal),
+    totalCapacity
+  );
+  if (remaining <= 0) return allocations;
+
+  let active = candidates
+    .map((_, index) => index)
+    .filter((index) => capacities[index] > 0);
+  while (remaining > 0 && active.length > 0) {
+    const totalWeight = active.reduce(
+      (total, index) => total + Math.max(candidates[index].weight, 1e-6),
+      0
+    );
+    let spent = 0;
+    const nextActive: number[] = [];
+    for (const index of active) {
+      const weight = Math.max(candidates[index].weight, 1e-6);
+      const share = Math.floor((remaining * weight) / totalWeight);
+      const add = Math.min(share, capacities[index]);
+      if (add > 0) {
+        allocations[index] += add;
+        capacities[index] -= add;
+        spent += add;
+      }
+      if (capacities[index] > 0) nextActive.push(index);
+    }
+    remaining -= spent;
+    active = nextActive;
+    if (spent === 0) break;
+  }
+
+  if (remaining > 0 && active.length > 0) {
+    const order = [...active].sort((left, right) => {
+      const diff = candidates[right].weight - candidates[left].weight;
+      return diff !== 0 ? diff : left - right;
+    });
+    let progressed = true;
+    while (remaining > 0 && progressed) {
+      progressed = false;
+      for (const index of order) {
+        if (remaining <= 0) break;
+        if (capacities[index] <= 0) continue;
+        allocations[index] += 1;
+        capacities[index] -= 1;
+        remaining -= 1;
+        progressed = true;
+      }
+    }
+  }
+  return allocations;
+}
+
 export function applySearchBudget(
   results: SearchResult[],
   options: SearchBudgetOptions
 ): SearchBudgetResult {
   const maxTokens = resolveSearchMaxTokens(options.maxTokens);
   const charBudget = maxTokens * 4;
-  const terms = extractSearchTerms(options.query ?? "");
+  const terms = normalizedQueryTerms(extractSearchTerms(options.query ?? ""));
+  const minTokens = resolveMinTokensPerResult(options.minTokensPerResult);
+  const minQuotaChars = Math.max(
+    SEARCH_TRUNCATION_MARKER.length + 1 + 16,
+    minTokens * 4
+  );
+
+  const candidates: BudgetCandidate[] = [];
+  results.forEach((result, order) => {
+    const content = String(result.content ?? "");
+    if (!content.trim()) return;
+    candidates.push({
+      result,
+      order,
+      content,
+      contentLength: content.length,
+      minChars: Math.min(content.length, minQuotaChars),
+      weight: 1,
+    });
+  });
+
+  const maxScore = candidates.reduce((max, candidate) => {
+    const score =
+      typeof candidate.result.score === "number" &&
+      Number.isFinite(candidate.result.score)
+        ? Math.max(0, candidate.result.score)
+        : 0;
+    return Math.max(max, score);
+  }, 0);
+  for (const candidate of candidates) {
+    const rankFactor = 1 / Math.sqrt(candidate.order + 1);
+    const scoreFactor = scoreWeight(candidate.result.score, maxScore);
+    const termFactor = queryTermWeight(candidate.content, terms);
+    candidate.weight = Math.max(1e-6, rankFactor * scoreFactor * termFactor);
+  }
+
+  let targetCount = candidates.length;
+  if (options.k !== undefined && options.k !== null) {
+    if (
+      typeof options.k !== "number" ||
+      !Number.isFinite(options.k) ||
+      !Number.isInteger(options.k) ||
+      options.k <= 0 ||
+      !Number.isSafeInteger(options.k)
+    ) {
+      throw new Error(`k must be a positive integer (got ${String(options.k)})`);
+    }
+    targetCount = Math.min(options.k, candidates.length);
+  }
+
+  const requiredChars = (count: number): number => {
+    let chars = 0;
+    for (let index = 0; index < count; index += 1) {
+      if (index > 0) chars += 2;
+      chars +=
+        renderBudgetPrefix(candidates[index].result, index).length +
+        candidates[index].minChars;
+    }
+    return chars;
+  };
+
+  let includedCount = targetCount;
+  while (includedCount > 0 && requiredChars(includedCount) > charBudget) {
+    includedCount -= 1;
+  }
+  if (includedCount === 0) {
+    return {
+      results: [],
+      truncated: results.length > 0,
+      usedTokens: 0,
+      maxTokens,
+    };
+  }
+
+  const selected = candidates.slice(0, includedCount);
+  let overheadChars = 0;
+  selected.forEach((candidate, index) => {
+    if (index > 0) overheadChars += 2;
+    overheadChars += renderBudgetPrefix(candidate.result, index).length;
+  });
+  const contentPool = charBudget - overheadChars;
+  const allocations = allocateContentChars(selected, contentPool);
+
   const included: SearchResult[] = [];
   let usedChars = 0;
-
-  for (const original of results) {
+  selected.forEach((candidate, index) => {
+    const fitted = fitContent(candidate.content, allocations[index], terms);
+    if (!fitted || !fitted.content || !fitted.content.trim()) return;
     const separator = included.length > 0 ? "\n\n" : "";
-    const prefix = `[${included.length + 1}] ${original.topic_key ?? ""}\n${original.title ?? ""}\n`;
-    const contentBudget =
-      charBudget - usedChars - separator.length - prefix.length;
-    const fitted = fitContent(original.content ?? "", contentBudget, terms);
-    if (!fitted) break;
-    usedChars += separator.length + prefix.length + fitted.content.length;
+    const prefix = renderBudgetPrefix(candidate.result, included.length);
+    const renderedChars =
+      separator.length + prefix.length + fitted.content.length;
+    if (usedChars + renderedChars > charBudget) return;
+    usedChars += renderedChars;
     included.push({
-      ...original,
+      ...candidate.result,
       content: fitted.content,
       truncated: fitted.truncated,
     });
-  }
+  });
 
   const contentTruncated = included.some(
     (result) => result.truncated === true

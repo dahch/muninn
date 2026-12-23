@@ -5,6 +5,7 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { MemoryService } from "../src/service/memory-service.js";
+import type { SearchResult } from "../src/service/memory-service.js";
 import {
   SEARCH_TRUNCATION_MARKER,
   applySearchBudget,
@@ -17,6 +18,23 @@ import {
   MuninnSearchSchema,
   normalizeArgs,
 } from "../src/mcp/server.js";
+
+function makeBudgetResult(overrides: {
+  id: string;
+  content: string;
+  score?: number;
+  topic_key?: string;
+  title?: string;
+}): SearchResult {
+  return {
+    id: overrides.id,
+    content: overrides.content,
+    score: overrides.score ?? 1,
+    topic_key: overrides.topic_key ?? "k",
+    title: overrides.title ?? "T",
+    rank: 1,
+  } as unknown as SearchResult;
+}
 
 describe("budgeted memory search evidence", () => {
   let tempDir: string;
@@ -367,5 +385,154 @@ describe("budgeted memory search evidence", () => {
       await client.close();
       await server.close();
     }
+  });
+
+  it("shares the budget across k ranked results and keeps each result's matching chunk", () => {
+    const filler = "unrelated passage without matches. ".repeat(30).trim();
+    for (let index = 0; index < 5; index += 1) {
+      service.saveObservation({
+        category: "note",
+        title: `Fair share result ${index + 1}`,
+        content: `${filler}\n\nresult${index + 1} queryterm evidence pelican.\n\n${filler}`,
+        topicKey: `budget.fair.${index + 1}`,
+      });
+    }
+
+    const raw = service.search({ query: "queryterm", limit: 5 });
+    expect(raw).toHaveLength(5);
+    const budget = applySearchBudget(raw, {
+      query: "queryterm",
+      maxTokens: 400,
+      k: 5,
+    });
+    expect(budget.maxTokens).toBe(400);
+    expect(budget.usedTokens).toBeLessThanOrEqual(400);
+    expect(budget.truncated).toBe(true);
+    expect(budget.results).toHaveLength(5);
+    expect(estimateSearchContextTokens(budget.results)).toBeLessThanOrEqual(400);
+    const sumTokens = budget.results.reduce(
+      (total, result) => total + Math.ceil(result.content.length / 4),
+      0
+    );
+    expect(sumTokens).toBeLessThanOrEqual(400);
+    for (const result of budget.results) {
+      expect(result.content.trim().length).toBeGreaterThan(0);
+      expect(result.content).toContain("queryterm");
+      expect(result.content).toContain(SEARCH_TRUNCATION_MARKER);
+      expect(result.truncated).toBe(true);
+    }
+    expect(budget.results[0]!.content.length).toBeGreaterThanOrEqual(
+      budget.results[4]!.content.length
+    );
+  });
+
+  it("weights the remainder by rank, score and query terms present in chunks", () => {
+    const filler = "filler text without the token. ".repeat(200).trim();
+    const ranked = applySearchBudget(
+      [
+        makeBudgetResult({ id: "one", content: filler, score: 3 }),
+        makeBudgetResult({ id: "two", content: filler, score: 1 }),
+        makeBudgetResult({ id: "three", content: filler, score: 0 }),
+      ],
+      { query: "queryterm", maxTokens: 300 }
+    );
+    expect(ranked.results).toHaveLength(3);
+    expect(estimateSearchContextTokens(ranked.results)).toBeLessThanOrEqual(300);
+    expect(ranked.results[0]!.content.length).toBeGreaterThan(
+      ranked.results[1]!.content.length
+    );
+    expect(ranked.results[1]!.content.length).toBeGreaterThan(
+      ranked.results[2]!.content.length
+    );
+
+    const half = Math.floor(filler.length / 2);
+    const withQueryTerm =
+      filler.slice(0, half) + " queryterm " + filler.slice(half);
+    const termWeighted = applySearchBudget(
+      [
+        makeBudgetResult({ id: "plain", content: filler, score: 1 }),
+        makeBudgetResult({ id: "rich", content: withQueryTerm, score: 1 }),
+      ],
+      { query: "queryterm", maxTokens: 200 }
+    );
+    expect(termWeighted.results.map((result) => result.id)).toEqual([
+      "plain",
+      "rich",
+    ]);
+    expect(termWeighted.results[1]!.content.length).toBeGreaterThan(
+      termWeighted.results[0]!.content.length
+    );
+    expect(estimateSearchContextTokens(termWeighted.results)).toBeLessThanOrEqual(
+      200
+    );
+  });
+
+  it("degrades gracefully on tight budgets and never returns empty evidence", () => {
+    const longContent = "lorem ipsum dolor sit amet. ".repeat(80).trim();
+    const results = Array.from({ length: 5 }, (_, index) =>
+      makeBudgetResult({
+        id: `result-${index + 1}`,
+        content: longContent,
+        score: 5 - index,
+      })
+    );
+
+    const tight = applySearchBudget(results, {
+      query: "queryterm",
+      maxTokens: 40,
+      k: 5,
+    });
+    expect(tight.truncated).toBe(true);
+    expect(tight.results.length).toBeGreaterThanOrEqual(1);
+    expect(tight.results.length).toBeLessThan(5);
+    expect(tight.usedTokens).toBeLessThanOrEqual(40);
+    expect(estimateSearchContextTokens(tight.results)).toBeLessThanOrEqual(40);
+    for (const result of tight.results) {
+      expect(result.content.trim().length).toBeGreaterThan(0);
+      expect(result.content).toContain(SEARCH_TRUNCATION_MARKER);
+      expect(result.truncated).toBe(true);
+    }
+
+    const tighter = applySearchBudget(results, {
+      query: "queryterm",
+      maxTokens: 40,
+      k: 5,
+      minTokensPerResult: 12,
+    });
+    expect(tighter.results.length).toBeGreaterThanOrEqual(1);
+    expect(tighter.results.length).toBeLessThan(tight.results.length);
+    expect(estimateSearchContextTokens(tighter.results)).toBeLessThanOrEqual(40);
+
+    const empty = applySearchBudget(
+      [
+        makeBudgetResult({ id: "empty", content: "", score: 3 }),
+        makeBudgetResult({ id: "whitespace", content: "   \n\t  ", score: 2 }),
+        makeBudgetResult({
+          id: "valid",
+          content: "queryterm useful evidence",
+          score: 1,
+        }),
+      ],
+      { query: "queryterm", maxTokens: 40 }
+    );
+    expect(empty.results.map((result) => result.id)).toEqual(["valid"]);
+    expect(empty.results[0]!.content).toContain("queryterm");
+    expect(empty.results.every((result) => result.content.trim().length > 0)).toBe(
+      true
+    );
+    expect(empty.truncated).toBe(true);
+
+    const allFit = applySearchBudget(
+      [
+        makeBudgetResult({ id: "a", content: "queryterm one" }),
+        makeBudgetResult({ id: "b", content: "queryterm two" }),
+      ],
+      { query: "queryterm", maxTokens: 100 }
+    );
+    expect(allFit.results).toHaveLength(2);
+    expect(allFit.truncated).toBe(false);
+    expect(allFit.results.every((result) => result.truncated === false)).toBe(
+      true
+    );
   });
 });

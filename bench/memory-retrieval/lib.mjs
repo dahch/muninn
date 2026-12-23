@@ -784,6 +784,10 @@ const METRIC_DEFINITIONS = {
     "Evidence results in the top-k list divided by k; aggregated as the mean.",
   evidenceCoverageAtK:
     "Unique evidence sessions present in top-k divided by the number of answer_session_ids.",
+  returnedResults:
+    "Number of results actually returned by the search after evidence budgeting (<= k); aggregated as mean/min/max.",
+  rankingReference:
+    "When --max-tokens is set, a second unbudgeted MemoryService.search() call (maxTokens disabled) measures pure ranking on the full top-k: recall@k, MRR, precision, evidence coverage, results returned, injected tokens and answer presence. The top-level metrics remain measured on the budgeted evidence actually returned.",
   injectedTokens: `${SEARCH_CONTEXT_RULE}`,
   answerStringPresence:
     "1 when the normalized question answer string appears in the returned top-k evidence content, else 0; aggregated as the mean.",
@@ -863,6 +867,57 @@ function evaluateQuestionOnService({
   const injected = estimateSearchContextTokens(top);
   const evidenceText = top.map((result) => result.content ?? "").join("\n");
   const answerPresence = computeAnswerPresence(evidenceText, question.answer);
+
+  let rankingReference = null;
+  if (maxTokens !== null && maxTokens !== undefined) {
+    const rankingResults = service.search({
+      query: question.question,
+      limit: k,
+    });
+    const rankingTop = rankingResults.slice(0, k);
+    const rankingSessionIds = rankingTop.map((result) =>
+      sessionIdFromTopicKey(result.topic_key)
+    );
+    const rankingRetrieved = rankingTop.map((result, index) => ({
+      rank: index + 1,
+      sessionId: sessionIdFromTopicKey(result.topic_key),
+      topicKey: result.topic_key ?? null,
+      title: result.title ?? "",
+    }));
+    const rankingMetrics = computeRetrievalMetrics({
+      retrievedSessionIds: rankingSessionIds,
+      answerSessionIds: question.answerSessionIds,
+      k,
+    });
+    const rankingInjected = estimateSearchContextTokens(rankingTop);
+    const rankingEvidenceText = rankingTop
+      .map((result) => result.content ?? "")
+      .join("\n");
+    const rankingAnswerPresence = computeAnswerPresence(
+      rankingEvidenceText,
+      question.answer
+    );
+    rankingReference = {
+      retrieved: rankingRetrieved,
+      metrics: {
+        recallAtK: rankingMetrics.recallAtK,
+        mrr: roundNumber(rankingMetrics.mrr),
+        precisionAtK: roundNumber(rankingMetrics.precisionAtK),
+        evidenceHits: rankingMetrics.evidenceHits,
+        evidenceCoverageAtK: roundNumber(rankingMetrics.evidenceCoverageAtK),
+        firstEvidenceRank: rankingMetrics.firstEvidenceRank,
+        answerStringPresent: rankingAnswerPresence.answerStringPresent,
+        answerTermPresent: rankingAnswerPresence.answerTermPresent,
+        answerTermCoverage: roundNumber(
+          rankingAnswerPresence.answerTermCoverage
+        ),
+        returnedResults: rankingTop.length,
+        injectedTokens: rankingInjected.tokens,
+        returnedBytes: rankingInjected.bytes,
+      },
+    };
+  }
+
   const dump = estimateHaystackDump(dataset, question);
 
   let memoryKernel;
@@ -915,7 +970,9 @@ function evaluateQuestionOnService({
         answerTermCoverage: roundNumber(answerPresence.answerTermCoverage),
         injectedTokens: injected.tokens,
         returnedBytes: injected.bytes,
+        returnedResults: top.length,
       },
+      ...(rankingReference ? { ranking: rankingReference } : {}),
       baselines: {
         fullHaystackDump: {
           tokens: dump.tokens,
@@ -1016,6 +1073,42 @@ function buildAggregate({
         }
       : tokenStats(briefTokensList);
 
+  const rankingRows = perQuestion
+    .map((question) => question.ranking)
+    .filter((ranking) => ranking && ranking.metrics);
+  const ranking =
+    rankingRows.length > 0
+      ? {
+          description: METRIC_DEFINITIONS.rankingReference,
+          questions: rankingRows.length,
+          recallAtK: roundNumber(
+            mean(rankingRows.map((row) => row.metrics.recallAtK))
+          ),
+          mrr: roundNumber(mean(rankingRows.map((row) => row.metrics.mrr))),
+          precisionAtK: roundNumber(
+            mean(rankingRows.map((row) => row.metrics.precisionAtK))
+          ),
+          evidenceCoverageAtK: roundNumber(
+            mean(rankingRows.map((row) => row.metrics.evidenceCoverageAtK))
+          ),
+          answerStringPresence: roundNumber(
+            mean(rankingRows.map((row) => row.metrics.answerStringPresent))
+          ),
+          answerTermPresence: roundNumber(
+            mean(rankingRows.map((row) => row.metrics.answerTermPresent))
+          ),
+          answerTermCoverage: roundNumber(
+            mean(rankingRows.map((row) => row.metrics.answerTermCoverage))
+          ),
+          returnedResults: tokenStats(
+            rankingRows.map((row) => row.metrics.returnedResults)
+          ),
+          injectedTokens: tokenStats(
+            rankingRows.map((row) => row.metrics.injectedTokens)
+          ),
+        }
+      : null;
+
   return {
     questions: perQuestion.length,
     recallAtK: roundNumber(
@@ -1027,6 +1120,13 @@ function buildAggregate({
     precisionAtK: roundNumber(
       mean(perQuestion.map((question) => question.metrics.precisionAtK))
     ),
+    returnedResults: tokenStats(
+      perQuestion.map(
+        (question) =>
+          question.metrics.returnedResults ?? question.retrieved?.length ?? 0
+      )
+    ),
+    ...(ranking ? { ranking } : {}),
     evidenceCoverageAtK: roundNumber(
       mean(perQuestion.map((question) => question.metrics.evidenceCoverageAtK))
     ),
@@ -1584,6 +1684,14 @@ export function renderResultsMarkdown(results, timing) {
   lines.push(
     "- **Answer term coverage**: fraction of normalized answer terms present in the returned top-k evidence content; averaged over questions."
   );
+  if (aggregate.ranking) {
+    lines.push(
+      `- **Ranking reference (maxTokens disabled)**: a second unbudgeted \`MemoryService.search()\` call (limit ${k}) measures pure ranking — recall@${k}, MRR, precision, evidence coverage, results returned, injected tokens and answer presence on the full top-${k} ranking.`
+    );
+    lines.push(
+      `- **Budgeted evidence (--max-tokens ${results.maxTokens})**: the existing top-level Recall@${k}, MRR, precision, injected tokens and answer presence metrics are measured on the results actually returned after evidence budgeting; \`Results returned\` records how many results survived the budget.`
+    );
+  }
   lines.push(
     "- **Latency p50/p95**: nearest-rank percentiles of `MemoryService.search()` call time over the questions."
   );
@@ -1614,6 +1722,9 @@ export function renderResultsMarkdown(results, timing) {
     `| Precision@${k} | ${formatMetric(aggregate.precisionAtK)} |`
   );
   lines.push(
+    `| Results returned/question (mean) | ${formatInteger(aggregate.returnedResults?.mean)} |`
+  );
+  lines.push(
     `| Injected tokens/question (mean) | ${formatInteger(aggregate.injectedTokens.mean)} |`
   );
   lines.push(
@@ -1638,6 +1749,45 @@ export function renderResultsMarkdown(results, timing) {
   } else {
     lines.push("| Search latency p50 (ms) | — |");
     lines.push("| Search latency p95 (ms) | — |");
+  }
+
+  if (aggregate.ranking) {
+    lines.push("", "## Ranking vs budgeted evidence", "");
+    lines.push(
+      `The **ranking reference** runs \`MemoryService.search()\` with \`maxTokens\` disabled (full top-${k} ranking); the **budgeted evidence** column is the result actually returned with \`--max-tokens ${results.maxTokens}\` (the existing top-level metrics).`,
+      ""
+    );
+    lines.push(
+      `| Metric | Ranking reference (maxTokens disabled) | Budgeted evidence (maxTokens ${results.maxTokens}) |`,
+      "|---|---:|---:|"
+    );
+    lines.push(
+      `| Recall@${k} | ${formatMetric(aggregate.ranking.recallAtK)} | ${formatMetric(aggregate.recallAtK)} |`
+    );
+    lines.push(
+      `| MRR@${k} | ${formatMetric(aggregate.ranking.mrr)} | ${formatMetric(aggregate.mrr)} |`
+    );
+    lines.push(
+      `| Precision@${k} | ${formatMetric(aggregate.ranking.precisionAtK)} | ${formatMetric(aggregate.precisionAtK)} |`
+    );
+    lines.push(
+      `| Evidence coverage@${k} | ${formatMetric(aggregate.ranking.evidenceCoverageAtK)} | ${formatMetric(aggregate.evidenceCoverageAtK)} |`
+    );
+    lines.push(
+      `| Results returned/question (mean) | ${formatInteger(aggregate.ranking.returnedResults.mean)} | ${formatInteger(aggregate.returnedResults?.mean)} |`
+    );
+    lines.push(
+      `| Injected tokens/question (mean) | ${formatInteger(aggregate.ranking.injectedTokens.mean)} | ${formatInteger(aggregate.injectedTokens.mean)} |`
+    );
+    lines.push(
+      `| Answer string presence | ${formatMetric(aggregate.ranking.answerStringPresence)} | ${formatMetric(aggregate.answerStringPresence)} |`
+    );
+    lines.push(
+      `| Answer term presence | ${formatMetric(aggregate.ranking.answerTermPresence)} | ${formatMetric(aggregate.answerTermPresence)} |`
+    );
+    lines.push(
+      `| Answer term coverage | ${formatMetric(aggregate.ranking.answerTermCoverage)} | ${formatMetric(aggregate.answerTermCoverage)} |`
+    );
   }
 
   lines.push("", "## Aggregate context baselines", "");
@@ -1685,6 +1835,21 @@ export function renderResultsMarkdown(results, timing) {
     lines.push(
       `| ${escapeCell(question.questionId)} | ${truncateCell(question.question, 60)} | ${escapeCell(question.answerSessionIds.join(", "))} | ${escapeCell(retrieved)} | ${formatMetric(question.metrics.recallAtK)} | ${formatMetric(question.metrics.mrr)} | ${formatMetric(question.metrics.precisionAtK)} | ${formatInteger(question.metrics.injectedTokens)} | ${formatMetric(question.metrics.answerStringPresent, 0)} | ${formatMetric(question.metrics.answerTermCoverage)} | ${latency} |`
     );
+  }
+
+  if (aggregate.ranking) {
+    lines.push("", `## Per-question ranking vs budgeted evidence (k=${k})`, "");
+    lines.push(
+      `| Question ID | Ranking returned | Ranking recall@${k} | Budgeted returned | Budgeted recall@${k} | Budgeted tokens | Budgeted answer string | Budgeted answer term cov. |`,
+      "|---|---:|---:|---:|---:|---:|---:|---:|"
+    );
+    for (const question of results.perQuestion) {
+      const ranking = question.ranking;
+      if (!ranking) continue;
+      lines.push(
+        `| ${escapeCell(question.questionId)} | ${formatInteger(ranking.metrics.returnedResults)} | ${formatMetric(ranking.metrics.recallAtK)} | ${formatInteger(question.metrics.returnedResults)} | ${formatMetric(question.metrics.recallAtK)} | ${formatInteger(question.metrics.injectedTokens)} | ${formatMetric(question.metrics.answerStringPresent, 0)} | ${formatMetric(question.metrics.answerTermCoverage)} |`
+      );
+    }
   }
 
   lines.push("", "## Per-question context baselines", "");
