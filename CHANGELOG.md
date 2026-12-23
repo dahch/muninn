@@ -124,12 +124,15 @@
 
 ### Fixed
 
-- **Sentence-level evidence packing for `--max-tokens`.** Budgeted search now splits each
-  paragraph/message into sentence units (overlong sentences split at word boundaries, leading role
-  lines kept attached) and greedily packs multiple full or partial units by query-term density
-  (`score/chars`), with zero-score units filling only at the end in original order. Selected units
-  render in original order with sentence/paragraph/message joiners, so the answering sentence of a
-  long chunk is kept within the cap. No new dependencies.
+- **Sentence-level evidence packing for `--max-tokens`.** Budgeted search now splits paragraphs and
+  messages into sentences with safe separators (no breaks inside abbreviations such as `Mr.`/`Dr.`/`e.g.`,
+  decimals or versions, URLs/emails/domains, or fenced code blocks), chooses the best sentence by
+  query-term density (`score/chars`, tie-broken by order), and grows a single contiguous window
+  forward/backward while it fits. It emits at most one partial sentence per content, only when no
+  scored whole sentence fits, cutting solely at word boundaries with a 24-character minimum; leading
+  `user:`/`assistant:` role prefixes are prepended when a window starts inside a message. Selected
+  content keeps original order, sentence/paragraph/message joiners, a single trailing `[truncated]`
+  marker, and the `chars/4` budget invariant. No new dependencies.
 - **Fair-share `--max-tokens` evidence allocation.** `memory search --max-tokens` (and
   `muninn_search` `maxTokens`/`max_tokens`) no longer lets the first result consume the whole cap:
   each of the `k` results reserves a minimum quota (default 7 estimated tokens; optional

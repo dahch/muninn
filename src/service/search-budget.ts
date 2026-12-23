@@ -70,12 +70,29 @@ interface ContentChunk {
 const MESSAGE_ROLE =
   /^\s*(?:user|assistant|system|tool|human|ai|model|role)\s*:\s*/i;
 
+function fenceCharOf(line: string): string | null {
+  const match = /^(`{3,}|~{3,})/.exec(line.trim());
+  return match?.[1]?.[0] ?? null;
+}
+
 function splitParagraph(paragraph: string): {
   kind: "paragraph" | "message";
   parts: string[];
 } {
   const lines = paragraph.split("\n");
-  const messageLines = lines.filter((line) => MESSAGE_ROLE.test(line)).length;
+  let fence: string | null = null;
+  const roleFlags: boolean[] = [];
+  for (const line of lines) {
+    const marker = fenceCharOf(line);
+    if (marker !== null) {
+      if (fence === null) fence = marker;
+      else if (marker === fence) fence = null;
+      roleFlags.push(false);
+      continue;
+    }
+    roleFlags.push(fence === null && MESSAGE_ROLE.test(line));
+  }
+  const messageLines = roleFlags.filter(Boolean).length;
   if (messageLines === 0) {
     return { kind: "paragraph", parts: [paragraph] };
   }
@@ -86,25 +103,46 @@ function splitParagraph(paragraph: string): {
     if (text) parts.push(text);
     current = [];
   };
-  for (const line of lines) {
-    if (MESSAGE_ROLE.test(line)) {
-      flush();
-      current.push(line);
-    } else {
-      current.push(line);
-    }
-  }
+  lines.forEach((line, index) => {
+    if (roleFlags[index]) flush();
+    current.push(line);
+  });
   flush();
   return { kind: "message", parts };
+}
+
+function splitParagraphTexts(content: string): string[] {
+  const lines = content.split("\n");
+  const paragraphs: string[] = [];
+  let current: string[] = [];
+  let fence: string | null = null;
+  const flush = () => {
+    const text = current.join("\n").trim();
+    if (text) paragraphs.push(text);
+    current = [];
+  };
+  for (const line of lines) {
+    const marker = fenceCharOf(line);
+    if (marker !== null) {
+      if (fence === null) fence = marker;
+      else if (marker === fence) fence = null;
+      current.push(line);
+      continue;
+    }
+    if (fence === null && line.trim() === "") {
+      flush();
+      continue;
+    }
+    current.push(line);
+  }
+  flush();
+  return paragraphs;
 }
 
 function splitIntoChunks(content: string): ContentChunk[] {
   const normalized = content.replace(/\r\n?/g, "\n").trim();
   if (!normalized) return [];
-  const paragraphs = normalized
-    .split(/\n\s*\n+/)
-    .map((paragraph) => paragraph.trim())
-    .filter(Boolean);
+  const paragraphs = splitParagraphTexts(normalized);
   const chunks: ContentChunk[] = [];
   for (const paragraph of paragraphs) {
     const { kind, parts } = splitParagraph(paragraph);
@@ -189,48 +227,6 @@ function scoreWeight(score: number | undefined, maxScore: number): number {
   return 1 + 0.5 * normalized;
 }
 
-function cutAtWordBoundary(text: string, maxChars: number): string {
-  if (maxChars <= 0) return "";
-  if (text.length <= maxChars) return text;
-  const cut = text.slice(0, maxChars);
-  const lastSpace = Math.max(cut.lastIndexOf(" "), cut.lastIndexOf("\n"));
-  if (lastSpace >= Math.floor(maxChars * 0.5)) {
-    return cut.slice(0, lastSpace).trimEnd();
-  }
-  return cut.trimEnd();
-}
-
-function cutChunkToFit(text: string, room: number, terms: string[]): string {
-  if (room <= 0) return "";
-  if (text.length <= room) return text;
-  let start = 0;
-  const lower = text.toLocaleLowerCase();
-  let firstMatch = -1;
-  for (const term of terms) {
-    const needle = term.trim().toLocaleLowerCase();
-    if (!needle) continue;
-    const at = lower.indexOf(needle);
-    if (at !== -1 && (firstMatch === -1 || at < firstMatch)) {
-      firstMatch = at;
-    }
-  }
-  if (firstMatch > Math.floor(room / 2)) {
-    const lead = Math.floor(room / 3);
-    start = Math.max(0, firstMatch - lead);
-    if (start > 0) {
-      const space = text.indexOf(" ", start);
-      if (space !== -1 && space - start < 20) start = space + 1;
-    }
-  }
-  const slice = text.slice(start, start + room);
-  if (start + room >= text.length) return slice.trimEnd();
-  const lastSpace = Math.max(slice.lastIndexOf(" "), slice.lastIndexOf("\n"));
-  if (lastSpace >= Math.floor(room * 0.5)) {
-    return slice.slice(0, lastSpace).trimEnd();
-  }
-  return slice.trimEnd();
-}
-
 interface FittedContent {
   content: string;
   truncated: boolean;
@@ -240,88 +236,165 @@ interface ContentUnit {
   text: string;
   chunkIndex: number;
   kind: "paragraph" | "message";
+  rolePrefix: string;
+  atomic: boolean;
   order: number;
 }
 
-const MAX_UNIT_CHARS = 240;
-const MIN_PARTIAL_CHARS = 16;
+const MIN_PARTIAL_CHARS = 24;
+const CLOSING_PUNCTUATION = ".!?\"'”’)]}»";
+const ABBREVIATIONS = new Set([
+  "mr",
+  "mrs",
+  "ms",
+  "dr",
+  "prof",
+  "sr",
+  "sra",
+  "vs",
+  "etc",
+  "p.ej",
+  "ej",
+  "e.g",
+  "i.e",
+  "aprox",
+  "núm",
+  "num",
+  "art",
+]);
 
-function splitSentences(text: string): string[] {
+interface SentencePiece {
+  text: string;
+  atomic: boolean;
+}
+
+function isAbbreviationBefore(line: string, index: number): boolean {
+  let start = index;
+  while (start > 0 && !/\s/.test(line[start - 1] ?? "")) start -= 1;
+  const token = line
+    .slice(start, index)
+    .replace(/^[("'“‘\[{]+/, "")
+    .replace(/[.,;:]+$/, "");
+  return ABBREVIATIONS.has(token.toLocaleLowerCase());
+}
+
+function splitLineIntoSentences(line: string): string[] {
   const sentences: string[] = [];
-  for (const rawLine of text.split("\n")) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    let start = 0;
-    for (let index = 0; index < line.length; index += 1) {
-      const char = line[index];
-      if (char !== "." && char !== "!" && char !== "?") continue;
-      let end = index + 1;
-      while (
-        end < line.length &&
-        ".!?\"'”’)]}".includes(line[end] ?? "")
-      ) {
-        end += 1;
-      }
-      if (end < line.length && !/\s/.test(line[end] ?? "")) continue;
-      const sentence = line.slice(start, end).trim();
-      if (sentence) sentences.push(sentence);
-      start = end;
-      index = end - 1;
+  let start = 0;
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index];
+    if (char !== "." && char !== "!" && char !== "?") continue;
+    let end = index + 1;
+    while (
+      end < line.length &&
+      CLOSING_PUNCTUATION.includes(line[end] ?? "")
+    ) {
+      end += 1;
     }
-    const tail = line.slice(start).trim();
-    if (tail) sentences.push(tail);
+    if (end < line.length && !/\s/.test(line[end] ?? "")) continue;
+    if (char === "." && isAbbreviationBefore(line, index)) continue;
+    const sentence = line.slice(start, end).trim();
+    if (sentence) sentences.push(sentence);
+    start = end;
+    index = end - 1;
   }
+  const tail = line.slice(start).trim();
+  if (tail) sentences.push(tail);
   return sentences;
 }
 
-function splitOverlongSentence(sentence: string): string[] {
-  const trimmed = sentence.trim();
-  if (!trimmed) return [];
-  if (trimmed.length <= MAX_UNIT_CHARS) return [trimmed];
-  const pieces: string[] = [];
-  let rest = trimmed;
-  while (rest.length > MAX_UNIT_CHARS) {
-    const piece = cutAtWordBoundary(rest, MAX_UNIT_CHARS).trim();
-    if (!piece) break;
-    pieces.push(piece);
-    rest = rest.slice(piece.length).trimStart();
-  }
-  if (rest) pieces.push(rest);
-  return pieces;
+interface TextSegment {
+  text: string;
+  code: boolean;
 }
 
-function splitChunkTextIntoUnits(text: string): string[] {
-  const roleMatch = MESSAGE_ROLE.exec(text);
-  const prefix = roleMatch ? roleMatch[0].trim() : "";
-  const body = roleMatch ? text.slice(roleMatch[0].length) : text;
-  const sentences = splitSentences(body);
-  const unitTexts: string[] = [];
-  if (prefix) {
-    if (sentences.length === 0) {
-      unitTexts.push(prefix);
-    } else {
-      const first = sentences[0] ?? "";
-      unitTexts.push(first ? `${prefix} ${first}` : prefix);
-      for (let index = 1; index < sentences.length; index += 1) {
-        const sentence = sentences[index];
-        if (sentence) unitTexts.push(sentence);
+function splitTextSegments(text: string): TextSegment[] {
+  const lines = text.split("\n");
+  const segments: TextSegment[] = [];
+  let normal: string[] = [];
+  let code: string[] | null = null;
+  let fence = "";
+  const flushNormal = () => {
+    const value = normal.join("\n").trim();
+    if (value) segments.push({ text: value, code: false });
+    normal = [];
+  };
+  for (const line of lines) {
+    const marker = fenceCharOf(line);
+    if (code === null) {
+      if (marker !== null) {
+        flushNormal();
+        code = [line];
+        fence = marker;
+      } else {
+        normal.push(line);
+      }
+      continue;
+    }
+    code.push(line);
+    if (marker === fence) {
+      const value = code.join("\n").trim();
+      if (value) segments.push({ text: value, code: true });
+      code = null;
+      fence = "";
+    }
+  }
+  if (code !== null) {
+    const value = code.join("\n").trim();
+    if (value) segments.push({ text: value, code: true });
+  } else {
+    flushNormal();
+  }
+  return segments;
+}
+
+function splitBodyIntoSentences(body: string): SentencePiece[] {
+  const pieces: SentencePiece[] = [];
+  for (const segment of splitTextSegments(body)) {
+    if (segment.code) {
+      const value = segment.text.trim();
+      if (value) pieces.push({ text: value, atomic: true });
+      continue;
+    }
+    for (const rawLine of segment.text.split("\n")) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      for (const sentence of splitLineIntoSentences(line)) {
+        if (sentence) pieces.push({ text: sentence, atomic: false });
       }
     }
-  } else {
-    for (const sentence of sentences) unitTexts.push(sentence);
   }
-  return unitTexts.flatMap((unit) => splitOverlongSentence(unit));
+  return pieces;
 }
 
 function splitContentIntoUnits(content: string): ContentUnit[] {
   const chunks = splitIntoChunks(content);
   const units: ContentUnit[] = [];
   for (const chunk of chunks) {
-    for (const text of splitChunkTextIntoUnits(chunk.text)) {
+    const roleMatch = MESSAGE_ROLE.exec(chunk.text);
+    const rolePrefix = roleMatch ? roleMatch[0].trim() : "";
+    const body = roleMatch ? chunk.text.slice(roleMatch[0].length) : chunk.text;
+    const pieces = splitBodyIntoSentences(body);
+    if (pieces.length === 0) {
+      if (rolePrefix) {
+        units.push({
+          text: rolePrefix,
+          chunkIndex: chunk.index,
+          kind: chunk.kind,
+          rolePrefix: "",
+          atomic: false,
+          order: units.length,
+        });
+      }
+      continue;
+    }
+    for (const piece of pieces) {
       units.push({
-        text,
+        text: piece.text,
         chunkIndex: chunk.index,
         kind: chunk.kind,
+        rolePrefix,
+        atomic: piece.atomic,
         order: units.length,
       });
     }
@@ -334,80 +407,57 @@ function unitJoiner(previous: ContentUnit, next: ContentUnit): string {
   return previous.kind === "message" && next.kind === "message" ? "\n" : "\n\n";
 }
 
-class SelectedIndex {
-  private readonly tree: number[];
-  private count = 0;
-
-  constructor(private readonly size: number) {
-    this.tree = new Array<number>(size + 1).fill(0);
-  }
-
-  add(index: number): void {
-    this.count += 1;
-    for (
-      let position = index + 1;
-      position <= this.size;
-      position += position & -position
-    ) {
-      this.tree[position] = (this.tree[position] ?? 0) + 1;
-    }
-  }
-
-  private prefixSum(index: number): number {
-    let total = 0;
-    for (
-      let position = index + 1;
-      position > 0;
-      position -= position & -position
-    ) {
-      total += this.tree[position] ?? 0;
-    }
-    return total;
-  }
-
-  private kth(k: number): number {
-    let index = 0;
-    let bit = 1;
-    while ((bit << 1) <= this.size) bit <<= 1;
-    for (; bit > 0; bit >>= 1) {
-      const next = index + bit;
-      if (next <= this.size && (this.tree[next] ?? 0) < k) {
-        index = next;
-        k -= this.tree[next] ?? 0;
-      }
-    }
-    return index;
-  }
-
-  predecessorOf(index: number): number {
-    const before = index > 0 ? this.prefixSum(index - 1) : 0;
-    return before > 0 ? this.kth(before) : -1;
-  }
-
-  successorOf(index: number): number {
-    const before = index > 0 ? this.prefixSum(index - 1) : 0;
-    return this.count > before ? this.kth(before + 1) : -1;
-  }
+function rolePrefixLength(unit: ContentUnit): number {
+  return unit.rolePrefix ? unit.rolePrefix.length + 1 : 0;
 }
 
-function separatorDelta(
+function renderUnitWindow(
   units: ContentUnit[],
-  selected: SelectedIndex,
-  index: number
+  start: number,
+  end: number
+): string {
+  let body = "";
+  let previous: ContentUnit | null = null;
+  let activeChunk = -1;
+  for (let index = start; index <= end; index += 1) {
+    const unit = units[index]!;
+    if (previous) body += unitJoiner(previous, unit);
+    if (unit.chunkIndex !== activeChunk && unit.rolePrefix) {
+      body += `${unit.rolePrefix} `;
+    }
+    body += unit.text;
+    previous = unit;
+    activeChunk = unit.chunkIndex;
+  }
+  return body.trimEnd();
+}
+
+function forwardExtensionLength(
+  units: ContentUnit[],
+  end: number,
+  nextIndex: number
 ): number {
-  const previous = selected.predecessorOf(index);
-  const next = selected.successorOf(index);
-  let delta = 0;
-  if (previous !== -1) {
-    delta += unitJoiner(units[previous]!, units[index]!).length;
+  const previous = units[end]!;
+  const next = units[nextIndex]!;
+  let added = unitJoiner(previous, next).length + next.text.length;
+  if (previous.chunkIndex !== next.chunkIndex) {
+    added += rolePrefixLength(next);
   }
-  if (next !== -1) {
-    delta += unitJoiner(units[index]!, units[next]!).length;
+  return added;
+}
+
+function backwardExtensionLength(
+  units: ContentUnit[],
+  start: number,
+  previousIndex: number
+): number {
+  const previous = units[previousIndex]!;
+  const current = units[start]!;
+  let added = unitJoiner(previous, current).length + previous.text.length;
+  if (previous.chunkIndex !== current.chunkIndex) {
+    added += rolePrefixLength(previous);
   }
-  if (previous !== -1 && next !== -1) {
-    delta -= unitJoiner(units[previous]!, units[next]!).length;
-  }
-  return delta;
+  return added;
 }
 
 function prioritizedUnits(
@@ -421,37 +471,29 @@ function prioritizedUnits(
       order: unit.order,
     }))
     .sort((left, right) => {
-      const leftScored = left.score > 0;
-      const rightScored = right.score > 0;
-      if (leftScored !== rightScored) return leftScored ? -1 : 1;
-      if (leftScored && rightScored) {
-        const leftLength = Math.max(1, units[left.index]!.text.length);
-        const rightLength = Math.max(1, units[right.index]!.text.length);
-        const densityDiff =
-          left.score * rightLength - right.score * leftLength;
-        if (densityDiff !== 0) return -densityDiff;
-        if (left.score !== right.score) return right.score - left.score;
-      }
+      const leftLength = Math.max(1, units[left.index]!.text.length);
+      const rightLength = Math.max(1, units[right.index]!.text.length);
+      const densityDiff = left.score * rightLength - right.score * leftLength;
+      if (densityDiff !== 0) return -densityDiff;
+      if (left.score !== right.score) return right.score - left.score;
       return left.order - right.order;
     });
 }
 
-function joinSelectedUnits(
-  units: ContentUnit[],
-  selected: Map<number, string>
-): string {
-  const keys = [...selected.keys()].sort((left, right) => left - right);
-  let body = "";
-  let previous: ContentUnit | null = null;
-  for (const key of keys) {
-    const unit = units[key];
-    const text = selected.get(key) ?? "";
-    if (!unit || !text) continue;
-    if (previous) body += unitJoiner(previous, unit);
-    body += text;
-    previous = unit;
+function safePartialPrefix(text: string, room: number): string {
+  if (room < MIN_PARTIAL_CHARS || text.length <= room) return "";
+  const maxBoundary = Math.min(room, text.length - 1);
+  let boundary = -1;
+  for (let index = maxBoundary; index >= 0; index -= 1) {
+    if (/\s/.test(text[index] ?? "")) {
+      boundary = index;
+      break;
+    }
   }
-  return body.trimEnd();
+  if (boundary <= 0) return "";
+  const piece = text.slice(0, boundary).trimEnd();
+  if (piece.length < MIN_PARTIAL_CHARS) return "";
+  return piece;
 }
 
 function fitContent(
@@ -471,33 +513,67 @@ function fitContent(
   if (units.length === 0) return null;
   const scores = units.map((unit) => scoreChunk(unit.text, terms));
   const prioritized = prioritizedUnits(units, scores);
-  const selectedIndex = new SelectedIndex(units.length);
-  const selected = new Map<number, string>();
-  let currentLength = 0;
+  const anyScored = prioritized.some((entry) => entry.score > 0);
+
+  let seed = -1;
+  let fallbackWhole = -1;
   for (const entry of prioritized) {
     const unit = units[entry.index]!;
-    const sepDelta = separatorDelta(units, selectedIndex, entry.index);
-    if (currentLength + sepDelta + unit.text.length <= available) {
-      selected.set(entry.index, unit.text);
-      selectedIndex.add(entry.index);
-      currentLength += sepDelta + unit.text.length;
-      continue;
+    if (rolePrefixLength(unit) + unit.text.length > available) continue;
+    if (fallbackWhole === -1) fallbackWhole = entry.index;
+    if (seed === -1 && (!anyScored || entry.score > 0)) {
+      seed = entry.index;
     }
-    const room = available - currentLength - sepDelta;
-    if (room < MIN_PARTIAL_CHARS) continue;
-    const piece = cutChunkToFit(unit.text, room, terms);
-    if (!piece) continue;
-    selected.set(entry.index, piece);
-    selectedIndex.add(entry.index);
-    currentLength += sepDelta + piece.length;
   }
-  if (selected.size === 0) return null;
-  let body = joinSelectedUnits(units, selected);
-  if (!body) return null;
+
+  if (seed === -1) {
+    for (const entry of prioritized) {
+      if (anyScored && entry.score <= 0) continue;
+      const unit = units[entry.index]!;
+      if (unit.atomic) continue;
+      const prefixLen = rolePrefixLength(unit);
+      const piece = safePartialPrefix(unit.text, available - prefixLen);
+      if (!piece) continue;
+      const prefix = unit.rolePrefix ? `${unit.rolePrefix} ` : "";
+      const body = `${prefix}${piece}`.trimEnd();
+      if (!body || body.length + suffix.length > maxChars) continue;
+      return { content: `${body}${suffix}`, truncated: true };
+    }
+    if (fallbackWhole === -1) return null;
+    seed = fallbackWhole;
+  }
+
+  let start = seed;
+  let end = seed;
+  const seedUnit = units[seed]!;
+  let windowLength =
+    rolePrefixLength(seedUnit) + seedUnit.text.length;
+  let grew = true;
+  while (grew) {
+    grew = false;
+    if (end + 1 < units.length) {
+      const added = forwardExtensionLength(units, end, end + 1);
+      if (windowLength + added <= available) {
+        end += 1;
+        windowLength += added;
+        grew = true;
+      }
+    }
+    if (start > 0) {
+      const added = backwardExtensionLength(units, start, start - 1);
+      if (windowLength + added <= available) {
+        start -= 1;
+        windowLength += added;
+        grew = true;
+      }
+    }
+  }
+  let body = renderUnitWindow(units, start, end);
   if (body.length + suffix.length > maxChars) {
-    body = cutChunkToFit(body, Math.max(0, maxChars - suffix.length), terms);
+    body = safePartialPrefix(body, available);
     if (!body) return null;
   }
+  if (!body) return null;
   return { content: `${body}${suffix}`, truncated: true };
 }
 
@@ -603,7 +679,7 @@ export function applySearchBudget(
   const terms = normalizedQueryTerms(extractSearchTerms(options.query ?? ""));
   const minTokens = resolveMinTokensPerResult(options.minTokensPerResult);
   const minQuotaChars = Math.max(
-    SEARCH_TRUNCATION_MARKER.length + 1 + 16,
+    SEARCH_TRUNCATION_MARKER.length + 1 + MIN_PARTIAL_CHARS,
     minTokens * 4
   );
 
