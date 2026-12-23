@@ -45,6 +45,17 @@
   `timings.json`. A bundled 3-question/5-session offline fixture backs the Vitest suite, and
   `bench/memory-retrieval/fetch-dataset.mjs` downloads LongMemEval-S from HuggingFace when network is
   available (the harness never requires it). No new dependencies.
+- **Per-question retrieval protocol (default) for the memory benchmark.** The harness now evaluates
+  each question against only its own haystack in an isolated per-question project under a shared scratch
+  `MUNINN_HOME` (`<project>/questions/q-NNNN`), reusing the home while deleting each project and its
+  storage between questions (or keeping them with `--keep-project`). `--pooled` preserves the previous
+  pooled-corpus protocol. Full-context baselines are honest: full-haystack-dump and full-brief evidence
+  coverage is reported as N/A because it is 1.0 by construction, the pooled `memory kernel` baseline is
+  N/A when it has no evidence signal or the corpus exceeds the memory-safe cap, and per-question reports
+  real haystack dump tokens plus a kernel over the question's isolated project. Full-brief token counts
+  are estimated incrementally/streaming from SQLite rows (no joined brief string, no double full-brief
+  build), and haystack/search-context tokens are accumulated incrementally without joining. No new
+  dependencies.
 - **`note` observation category (schema v8).** Observations accept `category: "note"` for raw
   free-form notes (CLI, MCP, library and seed surfaces validate against the shared
   `VALID_CATEGORIES` list). Schema v8 rebuilds the `observations` table to extend its category CHECK
