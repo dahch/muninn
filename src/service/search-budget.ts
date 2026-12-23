@@ -231,33 +231,227 @@ function cutChunkToFit(text: string, room: number, terms: string[]): string {
   return slice.trimEnd();
 }
 
-function joinedChunksLength(
-  selected: Map<number, string>,
-  joiner: string
-): number {
-  const keys = [...selected.keys()].sort((left, right) => left - right);
-  let length = 0;
-  keys.forEach((key, index) => {
-    if (index > 0) length += joiner.length;
-    length += selected.get(key)?.length ?? 0;
-  });
-  return length;
-}
-
-function joinSelected(
-  selected: Map<number, string>,
-  joiner: string
-): string {
-  return [...selected.keys()]
-    .sort((left, right) => left - right)
-    .map((key) => selected.get(key) ?? "")
-    .join(joiner)
-    .trimEnd();
-}
-
 interface FittedContent {
   content: string;
   truncated: boolean;
+}
+
+interface ContentUnit {
+  text: string;
+  chunkIndex: number;
+  kind: "paragraph" | "message";
+  order: number;
+}
+
+const MAX_UNIT_CHARS = 240;
+const MIN_PARTIAL_CHARS = 16;
+
+function splitSentences(text: string): string[] {
+  const sentences: string[] = [];
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    let start = 0;
+    for (let index = 0; index < line.length; index += 1) {
+      const char = line[index];
+      if (char !== "." && char !== "!" && char !== "?") continue;
+      let end = index + 1;
+      while (
+        end < line.length &&
+        ".!?\"'”’)]}".includes(line[end] ?? "")
+      ) {
+        end += 1;
+      }
+      if (end < line.length && !/\s/.test(line[end] ?? "")) continue;
+      const sentence = line.slice(start, end).trim();
+      if (sentence) sentences.push(sentence);
+      start = end;
+      index = end - 1;
+    }
+    const tail = line.slice(start).trim();
+    if (tail) sentences.push(tail);
+  }
+  return sentences;
+}
+
+function splitOverlongSentence(sentence: string): string[] {
+  const trimmed = sentence.trim();
+  if (!trimmed) return [];
+  if (trimmed.length <= MAX_UNIT_CHARS) return [trimmed];
+  const pieces: string[] = [];
+  let rest = trimmed;
+  while (rest.length > MAX_UNIT_CHARS) {
+    const piece = cutAtWordBoundary(rest, MAX_UNIT_CHARS).trim();
+    if (!piece) break;
+    pieces.push(piece);
+    rest = rest.slice(piece.length).trimStart();
+  }
+  if (rest) pieces.push(rest);
+  return pieces;
+}
+
+function splitChunkTextIntoUnits(text: string): string[] {
+  const roleMatch = MESSAGE_ROLE.exec(text);
+  const prefix = roleMatch ? roleMatch[0].trim() : "";
+  const body = roleMatch ? text.slice(roleMatch[0].length) : text;
+  const sentences = splitSentences(body);
+  const unitTexts: string[] = [];
+  if (prefix) {
+    if (sentences.length === 0) {
+      unitTexts.push(prefix);
+    } else {
+      const first = sentences[0] ?? "";
+      unitTexts.push(first ? `${prefix} ${first}` : prefix);
+      for (let index = 1; index < sentences.length; index += 1) {
+        const sentence = sentences[index];
+        if (sentence) unitTexts.push(sentence);
+      }
+    }
+  } else {
+    for (const sentence of sentences) unitTexts.push(sentence);
+  }
+  return unitTexts.flatMap((unit) => splitOverlongSentence(unit));
+}
+
+function splitContentIntoUnits(content: string): ContentUnit[] {
+  const chunks = splitIntoChunks(content);
+  const units: ContentUnit[] = [];
+  for (const chunk of chunks) {
+    for (const text of splitChunkTextIntoUnits(chunk.text)) {
+      units.push({
+        text,
+        chunkIndex: chunk.index,
+        kind: chunk.kind,
+        order: units.length,
+      });
+    }
+  }
+  return units;
+}
+
+function unitJoiner(previous: ContentUnit, next: ContentUnit): string {
+  if (previous.chunkIndex === next.chunkIndex) return " ";
+  return previous.kind === "message" && next.kind === "message" ? "\n" : "\n\n";
+}
+
+class SelectedIndex {
+  private readonly tree: number[];
+  private count = 0;
+
+  constructor(private readonly size: number) {
+    this.tree = new Array<number>(size + 1).fill(0);
+  }
+
+  add(index: number): void {
+    this.count += 1;
+    for (
+      let position = index + 1;
+      position <= this.size;
+      position += position & -position
+    ) {
+      this.tree[position] = (this.tree[position] ?? 0) + 1;
+    }
+  }
+
+  private prefixSum(index: number): number {
+    let total = 0;
+    for (
+      let position = index + 1;
+      position > 0;
+      position -= position & -position
+    ) {
+      total += this.tree[position] ?? 0;
+    }
+    return total;
+  }
+
+  private kth(k: number): number {
+    let index = 0;
+    let bit = 1;
+    while ((bit << 1) <= this.size) bit <<= 1;
+    for (; bit > 0; bit >>= 1) {
+      const next = index + bit;
+      if (next <= this.size && (this.tree[next] ?? 0) < k) {
+        index = next;
+        k -= this.tree[next] ?? 0;
+      }
+    }
+    return index;
+  }
+
+  predecessorOf(index: number): number {
+    const before = index > 0 ? this.prefixSum(index - 1) : 0;
+    return before > 0 ? this.kth(before) : -1;
+  }
+
+  successorOf(index: number): number {
+    const before = index > 0 ? this.prefixSum(index - 1) : 0;
+    return this.count > before ? this.kth(before + 1) : -1;
+  }
+}
+
+function separatorDelta(
+  units: ContentUnit[],
+  selected: SelectedIndex,
+  index: number
+): number {
+  const previous = selected.predecessorOf(index);
+  const next = selected.successorOf(index);
+  let delta = 0;
+  if (previous !== -1) {
+    delta += unitJoiner(units[previous]!, units[index]!).length;
+  }
+  if (next !== -1) {
+    delta += unitJoiner(units[index]!, units[next]!).length;
+  }
+  if (previous !== -1 && next !== -1) {
+    delta -= unitJoiner(units[previous]!, units[next]!).length;
+  }
+  return delta;
+}
+
+function prioritizedUnits(
+  units: ContentUnit[],
+  scores: number[]
+): Array<{ index: number; score: number; order: number }> {
+  return units
+    .map((unit, index) => ({
+      index,
+      score: scores[index] ?? 0,
+      order: unit.order,
+    }))
+    .sort((left, right) => {
+      const leftScored = left.score > 0;
+      const rightScored = right.score > 0;
+      if (leftScored !== rightScored) return leftScored ? -1 : 1;
+      if (leftScored && rightScored) {
+        const leftLength = Math.max(1, units[left.index]!.text.length);
+        const rightLength = Math.max(1, units[right.index]!.text.length);
+        const densityDiff =
+          left.score * rightLength - right.score * leftLength;
+        if (densityDiff !== 0) return -densityDiff;
+        if (left.score !== right.score) return right.score - left.score;
+      }
+      return left.order - right.order;
+    });
+}
+
+function joinSelectedUnits(
+  units: ContentUnit[],
+  selected: Map<number, string>
+): string {
+  const keys = [...selected.keys()].sort((left, right) => left - right);
+  let body = "";
+  let previous: ContentUnit | null = null;
+  for (const key of keys) {
+    const unit = units[key];
+    const text = selected.get(key) ?? "";
+    if (!unit || !text) continue;
+    if (previous) body += unitJoiner(previous, unit);
+    body += text;
+    previous = unit;
+  }
+  return body.trimEnd();
 }
 
 function fitContent(
@@ -273,43 +467,32 @@ function fitContent(
   const suffix = ` ${SEARCH_TRUNCATION_MARKER}`;
   const available = maxChars - suffix.length;
   if (available <= 0) return null;
-  const chunks = splitIntoChunks(original);
-  if (chunks.length === 0) return null;
-  const joiner = chunks.every((chunk) => chunk.kind === "message")
-    ? "\n"
-    : "\n\n";
-  const prioritized = [...chunks].sort((left, right) => {
-    const diff = scoreChunk(right.text, terms) - scoreChunk(left.text, terms);
-    if (diff !== 0) return diff;
-    return left.index - right.index;
-  });
+  const units = splitContentIntoUnits(original);
+  if (units.length === 0) return null;
+  const scores = units.map((unit) => scoreChunk(unit.text, terms));
+  const prioritized = prioritizedUnits(units, scores);
+  const selectedIndex = new SelectedIndex(units.length);
   const selected = new Map<number, string>();
-  let partialUsed = false;
-  const MIN_PARTIAL_CHARS = 16;
-  for (const chunk of prioritized) {
-    const currentLength = joinedChunksLength(selected, joiner);
-    const extra =
-      (selected.size > 0 ? joiner.length : 0) + chunk.text.length;
-    if (currentLength + extra <= available) {
-      selected.set(chunk.index, chunk.text);
+  let currentLength = 0;
+  for (const entry of prioritized) {
+    const unit = units[entry.index]!;
+    const sepDelta = separatorDelta(units, selectedIndex, entry.index);
+    if (currentLength + sepDelta + unit.text.length <= available) {
+      selected.set(entry.index, unit.text);
+      selectedIndex.add(entry.index);
+      currentLength += sepDelta + unit.text.length;
       continue;
     }
-    if (!partialUsed) {
-      const room =
-        available -
-        currentLength -
-        (selected.size > 0 ? joiner.length : 0);
-      if (room >= MIN_PARTIAL_CHARS) {
-        const piece = cutChunkToFit(chunk.text, room, terms);
-        if (piece) {
-          selected.set(chunk.index, piece);
-          partialUsed = true;
-        }
-      }
-    }
+    const room = available - currentLength - sepDelta;
+    if (room < MIN_PARTIAL_CHARS) continue;
+    const piece = cutChunkToFit(unit.text, room, terms);
+    if (!piece) continue;
+    selected.set(entry.index, piece);
+    selectedIndex.add(entry.index);
+    currentLength += sepDelta + piece.length;
   }
   if (selected.size === 0) return null;
-  let body = joinSelected(selected, joiner);
+  let body = joinSelectedUnits(units, selected);
   if (!body) return null;
   if (body.length + suffix.length > maxChars) {
     body = cutChunkToFit(body, Math.max(0, maxChars - suffix.length), terms);
