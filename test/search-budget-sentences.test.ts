@@ -116,12 +116,28 @@ describe("sentence-level budget packing", () => {
       for (const result of budget.results) {
         const body = bodyOf(result.content);
         expect(body.length).toBeGreaterThanOrEqual(24);
-        expect(sentence.startsWith(body)).toBe(true);
-        if (body.length < sentence.length) {
-          expect(/\s/.test(sentence[body.length] ?? "")).toBe(true);
+        const startsEllipsis = body.startsWith("… ");
+        const endsEllipsis = body.endsWith(" …");
+        let core = startsEllipsis ? body.slice(2) : body;
+        if (endsEllipsis) core = core.slice(0, -2);
+        expect(core.length).toBeGreaterThanOrEqual(24);
+        expect(sentence).toContain(core);
+        const startIndex = sentence.indexOf(core);
+        const endIndex = startIndex + core.length;
+        if (startsEllipsis) {
+          expect(startIndex).toBeGreaterThan(0);
+          expect(/\s/.test(sentence[startIndex - 1] ?? "")).toBe(true);
+        } else {
+          expect(startIndex).toBe(0);
         }
-        if (body.includes("https://")) {
-          expect(body).toContain(
+        if (endsEllipsis) {
+          expect(endIndex).toBeLessThan(sentence.length);
+          expect(/\s/.test(sentence[endIndex] ?? "")).toBe(true);
+        } else {
+          expect(endIndex).toBe(sentence.length);
+        }
+        if (core.includes("https://")) {
+          expect(core).toContain(
             "https://example.com/very/long/path/that/will/not/fit"
           );
         }
@@ -268,6 +284,177 @@ describe("sentence-level budget packing", () => {
     expect(budget.results).toHaveLength(1);
     expect(budget.results[0]!.content).toContain(fence);
     expect(markerCount(budget.results[0]!.content)).toBe(1);
+  });
+
+  it("keeps dotted acronyms and additional abbreviations intact", () => {
+    const filler = Array.from(
+      { length: 12 },
+      (_, index) =>
+        `Neutral filler sentence ${index} describes ordinary weather patterns.`
+    ).join(" ");
+    const sentence =
+      "The U.S. federal agency published a long detailed report explaining uabbrterm with many additional words before St. Louis office concluded.";
+    const content = `${sentence} ${filler}`;
+
+    for (const maxTokens of [32, 40]) {
+      const budget = applySearchBudget(
+        [makeResult("abbr", content)],
+        { query: "uabbrterm", maxTokens }
+      );
+      expect(budget.results).toHaveLength(1);
+      const result = budget.results[0]!;
+      expect(result.content).toContain("The U.S.");
+      expect(result.content).not.toMatch(/St\.\s*\[truncated\]$/);
+      expect(markerCount(result.content)).toBe(1);
+      if (maxTokens === 40) {
+        expect(result.content).toContain(
+          "The U.S. federal agency published a long detailed report explaining uabbrterm with many additional words before St. Louis office concluded."
+        );
+      }
+    }
+
+    const abbreviations =
+      "Mr. and Mrs. Smith met Prof. Lee and Dr. Jones with Ms. Ray, Sr. Diaz and Jr. Park vs. Sra. Cruz at approx. 3:00 near No. 5, Fig. 2, Art. 3, e.g. U.K. and U.S.A. offices, p.ej. example.";
+    const second = applySearchBudget(
+      [makeResult("abbrevs", `${abbreviations} ${filler}`)],
+      { query: "example", maxTokens: 120 }
+    );
+    expect(second.results).toHaveLength(1);
+    expect(second.results[0]!.content).toContain(abbreviations);
+  });
+
+  it("preserves newlines for list items and code fence neighbors", () => {
+    const listContent = [
+      "- Alpha item starts the checklist.",
+      "- Beta item with listterm explains rollout.",
+      "- Gamma item closes the checklist.",
+      "- Delta item adds trailing context.",
+    ].join("\n");
+    const listBudget = applySearchBudget(
+      [makeResult("list", listContent)],
+      { query: "listterm", maxTokens: 32 }
+    );
+    expect(listBudget.results).toHaveLength(1);
+    const listResult = listBudget.results[0]!.content;
+    expect(listResult).toContain(
+      "- Beta item with listterm explains rollout.\n- Gamma item closes the checklist."
+    );
+    expect(listResult).not.toContain(
+      "- Beta item with listterm explains rollout. - Gamma item"
+    );
+
+    const filler = "Neutral filler sentence without matches. ".repeat(5).trim();
+    const fenceContent = `${filler}\n\`\`\`js\nconst code = "listterm inside fence";\n\`\`\`\n${filler}`;
+    const fenceBudget = applySearchBudget(
+      [makeResult("fence-lines", fenceContent)],
+      { query: "listterm", maxTokens: 32 }
+    );
+    expect(fenceBudget.results).toHaveLength(1);
+    const fenceResult = fenceBudget.results[0]!.content;
+    expect(fenceResult).toContain(
+      "```\nNeutral filler sentence without matches."
+    );
+    expect(fenceResult).not.toContain(
+      "``` Neutral filler sentence without matches."
+    );
+  });
+
+  it("tracks nested fence length and does not close on an inner shorter fence", () => {
+    const filler = "Neutral filler sentence without matches. ".repeat(4).trim();
+    const outerFence = [
+      "````md",
+      "```js",
+      'const inner = "alpha. beta";',
+      "```",
+      "Outer fence still contains gamma. Another outer sentence.",
+      "````",
+    ].join("\n");
+    const content = `Intro filler sentence without term.\n${outerFence}\nTrailing filler sentence.\n${filler}`;
+
+    const budget = applySearchBudget(
+      [makeResult("nested-fence", content)],
+      { query: "gamma", maxTokens: 60 }
+    );
+
+    expect(budget.results).toHaveLength(1);
+    expect(budget.results[0]!.content).toContain(outerFence);
+  });
+
+  it("propagates the last role across a blank line into a continuation paragraph", () => {
+    const filler = "Neutral filler sentence without matches. ".repeat(5).trim();
+    const content = `assistant: First sentence.\n\nContinuation mentions roleblankterm here. ${filler}`;
+
+    const budget = applySearchBudget(
+      [makeResult("role-blank", content)],
+      { query: "roleblankterm", maxTokens: 32 }
+    );
+
+    expect(budget.results).toHaveLength(1);
+    expect(budget.results[0]!.content).toContain(
+      "assistant: Continuation mentions roleblankterm here."
+    );
+  });
+
+  it("omits a result instead of returning an unrelated unscored sentence on tiny budgets", () => {
+    const transcript = [
+      "user: The morning report was routine and quiet.",
+      "assistant: First assistant sentence without the target. The service logs record exceptions during the midnight window. Third assistant sentence.",
+      "user: Another note follows at noon.",
+    ].join("\n");
+    const result = {
+      ...makeResult("tiny-scored", transcript),
+      topic_key: "t".repeat(20),
+      title: "T".repeat(21),
+    } as unknown as SearchResult;
+
+    const budget = applySearchBudget([result], {
+      query: "exceptions",
+      maxTokens: 24,
+    });
+
+    expect(budget.results).toEqual([]);
+    expect(budget.usedTokens).toBe(0);
+    expect(budget.truncated).toBe(true);
+  });
+
+  it("does not duplicate a literal truncation marker at the end of the body", () => {
+    const filler =
+      "Neutral filler sentence without matches is long enough to exceed remaining budget. ".repeat(
+        2
+      );
+    const content = `${filler}The queryterm answer ends with [truncated]`;
+
+    const budget = applySearchBudget(
+      [makeResult("literal-marker", content)],
+      { query: "queryterm", maxTokens: 28 }
+    );
+
+    expect(budget.results).toHaveLength(1);
+    const result = budget.results[0]!.content;
+    expect(result.endsWith(SEARCH_TRUNCATION_MARKER)).toBe(true);
+    expect(markerCount(result)).toBe(1);
+    expect(result).not.toContain(
+      `${SEARCH_TRUNCATION_MARKER} ${SEARCH_TRUNCATION_MARKER}`
+    );
+  });
+
+  it("centers a giant single-sentence partial on the query with ellipses", () => {
+    const content = `${"background context words ".repeat(60).trim()} the central queryterm evidence phrase ${"trailing context words without target ".repeat(60).trim()}.`;
+
+    const budget = applySearchBudget(
+      [makeResult("giant", content)],
+      { query: "queryterm", maxTokens: 80 }
+    );
+
+    expect(budget.results).toHaveLength(1);
+    const result = budget.results[0]!;
+    expect(result.truncated).toBe(true);
+    expect(result.content.startsWith("… ")).toBe(true);
+    expect(result.content).toContain("queryterm");
+    expect(result.content).toContain(" …");
+    expect(markerCount(result.content)).toBe(1);
+    expect(estimateSearchContextTokens(budget.results)).toBeLessThanOrEqual(80);
+    expect(result.content.length).toBeLessThan(content.length);
   });
 
   it("leaves short content intact and untruncated", () => {

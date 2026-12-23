@@ -70,9 +70,20 @@ interface ContentChunk {
 const MESSAGE_ROLE =
   /^\s*(?:user|assistant|system|tool|human|ai|model|role)\s*:\s*/i;
 
-function fenceCharOf(line: string): string | null {
+interface FenceMarker {
+  char: string;
+  length: number;
+}
+
+function fenceMarkerOf(line: string): FenceMarker | null {
   const match = /^(`{3,}|~{3,})/.exec(line.trim());
-  return match?.[1]?.[0] ?? null;
+  const run = match?.[1];
+  if (!run) return null;
+  return { char: run[0]!, length: run.length };
+}
+
+function closesFence(marker: FenceMarker, fence: FenceMarker): boolean {
+  return marker.char === fence.char && marker.length >= fence.length;
 }
 
 function splitParagraph(paragraph: string): {
@@ -80,13 +91,13 @@ function splitParagraph(paragraph: string): {
   parts: string[];
 } {
   const lines = paragraph.split("\n");
-  let fence: string | null = null;
+  let fence: FenceMarker | null = null;
   const roleFlags: boolean[] = [];
   for (const line of lines) {
-    const marker = fenceCharOf(line);
+    const marker = fenceMarkerOf(line);
     if (marker !== null) {
       if (fence === null) fence = marker;
-      else if (marker === fence) fence = null;
+      else if (closesFence(marker, fence)) fence = null;
       roleFlags.push(false);
       continue;
     }
@@ -115,17 +126,17 @@ function splitParagraphTexts(content: string): string[] {
   const lines = content.split("\n");
   const paragraphs: string[] = [];
   let current: string[] = [];
-  let fence: string | null = null;
+  let fence: FenceMarker | null = null;
   const flush = () => {
     const text = current.join("\n").trim();
     if (text) paragraphs.push(text);
     current = [];
   };
   for (const line of lines) {
-    const marker = fenceCharOf(line);
+    const marker = fenceMarkerOf(line);
     if (marker !== null) {
       if (fence === null) fence = marker;
-      else if (marker === fence) fence = null;
+      else if (closesFence(marker, fence)) fence = null;
       current.push(line);
       continue;
     }
@@ -139,16 +150,49 @@ function splitParagraphTexts(content: string): string[] {
   return paragraphs;
 }
 
+function lastRoleInParagraph(paragraph: string): string {
+  const lines = paragraph.split("\n");
+  let fence: FenceMarker | null = null;
+  let role = "";
+  for (const line of lines) {
+    const marker = fenceMarkerOf(line);
+    if (marker !== null) {
+      if (fence === null) fence = marker;
+      else if (closesFence(marker, fence)) fence = null;
+      continue;
+    }
+    if (fence !== null) continue;
+    const match = MESSAGE_ROLE.exec(line);
+    if (match) role = match[0].trim();
+  }
+  return role;
+}
+
 function splitIntoChunks(content: string): ContentChunk[] {
   const normalized = content.replace(/\r\n?/g, "\n").trim();
   if (!normalized) return [];
   const paragraphs = splitParagraphTexts(normalized);
   const chunks: ContentChunk[] = [];
+  let lastRole = "";
   for (const paragraph of paragraphs) {
     const { kind, parts } = splitParagraph(paragraph);
+    if (kind === "paragraph") {
+      if (lastRole) {
+        chunks.push({
+          text: `${lastRole} ${paragraph}`,
+          index: chunks.length,
+          kind: "message",
+        });
+      } else {
+        chunks.push({ text: paragraph, index: chunks.length, kind });
+      }
+      continue;
+    }
     for (const text of parts) {
       chunks.push({ text, index: chunks.length, kind });
     }
+    const role = lastRoleInParagraph(paragraph);
+    if (role) lastRole = role;
   }
   return chunks;
 }
@@ -238,11 +282,15 @@ interface ContentUnit {
   kind: "paragraph" | "message";
   rolePrefix: string;
   atomic: boolean;
+  endsLine: boolean;
   order: number;
 }
 
 const MIN_PARTIAL_CHARS = 24;
 const CLOSING_PUNCTUATION = ".!?\"'”’)]}»";
+const ELLIPSIS_BEFORE = "… ";
+const ELLIPSIS_AFTER = " …";
+const LIST_ITEM_PATTERN = /^(?:[-*]\s+|\d+\.\s+)/;
 const ABBREVIATIONS = new Set([
   "mr",
   "mrs",
@@ -251,6 +299,10 @@ const ABBREVIATIONS = new Set([
   "prof",
   "sr",
   "sra",
+  "st",
+  "no",
+  "fig",
+  "jr",
   "vs",
   "etc",
   "p.ej",
@@ -266,16 +318,22 @@ const ABBREVIATIONS = new Set([
 interface SentencePiece {
   text: string;
   atomic: boolean;
+  endsLine: boolean;
+}
+
+function isAbbreviationToken(token: string): boolean {
+  const core = token
+    .replace(/^[("'“‘\[{]+/, "")
+    .replace(/[.,;:]+$/, "");
+  if (!core) return false;
+  if (ABBREVIATIONS.has(core.toLocaleLowerCase())) return true;
+  return /^(?:\p{L}\.)+\p{L}$/u.test(core);
 }
 
 function isAbbreviationBefore(line: string, index: number): boolean {
   let start = index;
   while (start > 0 && !/\s/.test(line[start - 1] ?? "")) start -= 1;
-  const token = line
-    .slice(start, index)
-    .replace(/^[("'“‘\[{]+/, "")
-    .replace(/[.,;:]+$/, "");
-  return ABBREVIATIONS.has(token.toLocaleLowerCase());
+  return isAbbreviationToken(line.slice(start, index));
 }
 
 function splitLineIntoSentences(line: string): string[] {
@@ -313,14 +371,14 @@ function splitTextSegments(text: string): TextSegment[] {
   const segments: TextSegment[] = [];
   let normal: string[] = [];
   let code: string[] | null = null;
-  let fence = "";
+  let fence: FenceMarker | null = null;
   const flushNormal = () => {
     const value = normal.join("\n").trim();
     if (value) segments.push({ text: value, code: false });
     normal = [];
   };
   for (const line of lines) {
-    const marker = fenceCharOf(line);
+    const marker = fenceMarkerOf(line);
     if (code === null) {
       if (marker !== null) {
         flushNormal();
@@ -332,11 +390,11 @@ function splitTextSegments(text: string): TextSegment[] {
       continue;
     }
     code.push(line);
-    if (marker === fence) {
+    if (marker !== null && fence !== null && closesFence(marker, fence)) {
       const value = code.join("\n").trim();
       if (value) segments.push({ text: value, code: true });
       code = null;
-      fence = "";
+      fence = null;
     }
   }
   if (code !== null) {
@@ -353,14 +411,30 @@ function splitBodyIntoSentences(body: string): SentencePiece[] {
   for (const segment of splitTextSegments(body)) {
     if (segment.code) {
       const value = segment.text.trim();
-      if (value) pieces.push({ text: value, atomic: true });
+      if (value) {
+        pieces.push({ text: value, atomic: true, endsLine: false });
+      }
       continue;
     }
-    for (const rawLine of segment.text.split("\n")) {
-      const line = rawLine.trim();
+    const lines = segment.text.split("\n");
+    for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+      const line = lines[lineIndex]!.trim();
       if (!line) continue;
-      for (const sentence of splitLineIntoSentences(line)) {
-        if (sentence) pieces.push({ text: sentence, atomic: false });
+      const sentences = splitLineIntoSentences(line);
+      for (
+        let sentenceIndex = 0;
+        sentenceIndex < sentences.length;
+        sentenceIndex += 1
+      ) {
+        const sentence = sentences[sentenceIndex];
+        if (!sentence) continue;
+        pieces.push({
+          text: sentence,
+          atomic: false,
+          endsLine:
+            sentenceIndex === sentences.length - 1 &&
+            lineIndex < lines.length - 1,
+        });
       }
     }
   }
@@ -383,6 +457,7 @@ function splitContentIntoUnits(content: string): ContentUnit[] {
           kind: chunk.kind,
           rolePrefix: "",
           atomic: false,
+          endsLine: false,
           order: units.length,
         });
       }
@@ -395,6 +470,7 @@ function splitContentIntoUnits(content: string): ContentUnit[] {
         kind: chunk.kind,
         rolePrefix,
         atomic: piece.atomic,
+        endsLine: piece.endsLine,
         order: units.length,
       });
     }
@@ -403,7 +479,11 @@ function splitContentIntoUnits(content: string): ContentUnit[] {
 }
 
 function unitJoiner(previous: ContentUnit, next: ContentUnit): string {
-  if (previous.chunkIndex === next.chunkIndex) return " ";
+  if (previous.chunkIndex === next.chunkIndex) {
+    if (previous.atomic || next.atomic) return "\n";
+    if (previous.endsLine || LIST_ITEM_PATTERN.test(next.text)) return "\n";
+    return " ";
+  }
   return previous.kind === "message" && next.kind === "message" ? "\n" : "\n\n";
 }
 
@@ -480,20 +560,132 @@ function prioritizedUnits(
     });
 }
 
+function endsWithAbbreviation(piece: string): boolean {
+  const match = /(\S+)$/.exec(piece.trimEnd());
+  return match ? isAbbreviationToken(match[1]!) : false;
+}
+
 function safePartialPrefix(text: string, room: number): string {
   if (room < MIN_PARTIAL_CHARS || text.length <= room) return "";
   const maxBoundary = Math.min(room, text.length - 1);
-  let boundary = -1;
   for (let index = maxBoundary; index >= 0; index -= 1) {
-    if (/\s/.test(text[index] ?? "")) {
-      boundary = index;
-      break;
+    if (!/\s/.test(text[index] ?? "")) continue;
+    const piece = text.slice(0, index).trimEnd();
+    if (piece.length < MIN_PARTIAL_CHARS) return "";
+    if (endsWithAbbreviation(piece)) continue;
+    return piece;
+  }
+  return "";
+}
+
+function containsAnyTerm(text: string, terms: string[]): boolean {
+  if (!text) return false;
+  const lower = text.toLocaleLowerCase();
+  for (const term of terms) {
+    const needle = term.trim().toLocaleLowerCase();
+    if (needle && lower.includes(needle)) return true;
+  }
+  return false;
+}
+
+function findFirstTermMatch(
+  text: string,
+  terms: string[]
+): { index: number; length: number } | null {
+  const lower = text.toLocaleLowerCase();
+  let bestIndex = -1;
+  let bestLength = 0;
+  for (const term of terms) {
+    const needle = term.trim().toLocaleLowerCase();
+    if (!needle) continue;
+    const index = lower.indexOf(needle);
+    if (index !== -1 && (bestIndex === -1 || index < bestIndex)) {
+      bestIndex = index;
+      bestLength = needle.length;
     }
   }
-  if (boundary <= 0) return "";
-  const piece = text.slice(0, boundary).trimEnd();
-  if (piece.length < MIN_PARTIAL_CHARS) return "";
-  return piece;
+  if (bestIndex === -1) return null;
+  return { index: bestIndex, length: bestLength };
+}
+
+function buildCenteredExcerpt(
+  text: string,
+  room: number,
+  terms: string[]
+): string {
+  const match = findFirstTermMatch(text, terms);
+  if (!match) return "";
+  const contentRoom =
+    room - (ELLIPSIS_BEFORE.length + ELLIPSIS_AFTER.length);
+  if (contentRoom < MIN_PARTIAL_CHARS) return "";
+  const termSpan = Math.min(match.length, contentRoom);
+  let rawStart =
+    match.index - Math.floor((contentRoom - termSpan) / 2);
+  if (rawStart < 0) rawStart = 0;
+  let rawEnd = rawStart + contentRoom;
+  if (rawEnd > text.length) {
+    rawEnd = text.length;
+    rawStart = Math.max(0, rawEnd - contentRoom);
+  }
+  let start = rawStart;
+  if (start > 0) {
+    let whitespace = -1;
+    for (let index = start; index < text.length; index += 1) {
+      if (/\s/.test(text[index] ?? "")) {
+        whitespace = index;
+        break;
+      }
+    }
+    if (whitespace === -1) return "";
+    start = whitespace + 1;
+    while (start < text.length && /\s/.test(text[start] ?? "")) start += 1;
+  }
+  let end = rawEnd;
+  if (end < text.length) {
+    let whitespace = -1;
+    for (let index = Math.min(end, text.length - 1); index >= 0; index -= 1) {
+      if (/\s/.test(text[index] ?? "")) {
+        whitespace = index;
+        break;
+      }
+    }
+    if (whitespace === -1) return "";
+    end = whitespace;
+  }
+  if (start >= end) return "";
+  if (start > match.index || end < match.index + match.length) return "";
+  let core = text.slice(start, end).trim();
+  while (core && endsWithAbbreviation(core)) {
+    let whitespace = -1;
+    for (let index = end - 1; index >= start; index -= 1) {
+      if (/\s/.test(text[index] ?? "")) {
+        whitespace = index;
+        break;
+      }
+    }
+    if (whitespace <= start) return "";
+    end = whitespace;
+    if (end < match.index + match.length) return "";
+    core = text.slice(start, end).trim();
+  }
+  if (core.length < MIN_PARTIAL_CHARS) return "";
+  const prefix = start > 0 ? ELLIPSIS_BEFORE : "";
+  const suffix = end < text.length ? ELLIPSIS_AFTER : "";
+  const excerpt = `${prefix}${core}${suffix}`;
+  if (excerpt.length > room) return "";
+  return excerpt;
+}
+
+function finishTruncatedBody(
+  body: string,
+  maxChars: number,
+  suffix: string
+): string | null {
+  if (!body) return null;
+  const content = body.endsWith(SEARCH_TRUNCATION_MARKER)
+    ? body
+    : `${body}${suffix}`;
+  return content.length <= maxChars ? content : null;
 }
 
 function fitContent(
@@ -516,13 +708,12 @@ function fitContent(
   const anyScored = prioritized.some((entry) => entry.score > 0);
 
   let seed = -1;
-  let fallbackWhole = -1;
   for (const entry of prioritized) {
     const unit = units[entry.index]!;
     if (rolePrefixLength(unit) + unit.text.length > available) continue;
-    if (fallbackWhole === -1) fallbackWhole = entry.index;
-    if (seed === -1 && (!anyScored || entry.score > 0)) {
+    if (!anyScored || entry.score > 0) {
       seed = entry.index;
+      break;
     }
   }
 
@@ -532,15 +723,21 @@ function fitContent(
       const unit = units[entry.index]!;
       if (unit.atomic) continue;
       const prefixLen = rolePrefixLength(unit);
-      const piece = safePartialPrefix(unit.text, available - prefixLen);
+      const room = available - prefixLen;
+      if (room <= 0) continue;
+      let piece = safePartialPrefix(unit.text, room);
+      if (entry.score > 0 && (!piece || !containsAnyTerm(piece, terms))) {
+        const excerpt = buildCenteredExcerpt(unit.text, room, terms);
+        if (excerpt) piece = excerpt;
+      }
       if (!piece) continue;
       const prefix = unit.rolePrefix ? `${unit.rolePrefix} ` : "";
       const body = `${prefix}${piece}`.trimEnd();
-      if (!body || body.length + suffix.length > maxChars) continue;
-      return { content: `${body}${suffix}`, truncated: true };
+      if (!body) continue;
+      const fitted = finishTruncatedBody(body, maxChars, suffix);
+      if (fitted) return { content: fitted, truncated: true };
     }
-    if (fallbackWhole === -1) return null;
-    seed = fallbackWhole;
+    return null;
   }
 
   let start = seed;
@@ -570,11 +767,13 @@ function fitContent(
   }
   let body = renderUnitWindow(units, start, end);
   if (body.length + suffix.length > maxChars) {
-    body = safePartialPrefix(body, available);
-    if (!body) return null;
+    const trimmed = safePartialPrefix(body, available);
+    if (!trimmed) return null;
+    body = trimmed;
   }
-  if (!body) return null;
-  return { content: `${body}${suffix}`, truncated: true };
+  const fitted = finishTruncatedBody(body, maxChars, suffix);
+  if (!fitted) return null;
+  return { content: fitted, truncated: true };
 }
 
 function renderBudgetPrefix(result: SearchResult, index: number): string {

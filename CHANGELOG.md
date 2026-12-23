@@ -125,14 +125,19 @@
 ### Fixed
 
 - **Sentence-level evidence packing for `--max-tokens`.** Budgeted search now splits paragraphs and
-  messages into sentences with safe separators (no breaks inside abbreviations such as `Mr.`/`Dr.`/`e.g.`,
-  decimals or versions, URLs/emails/domains, or fenced code blocks), chooses the best sentence by
-  query-term density (`score/chars`, tie-broken by order), and grows a single contiguous window
-  forward/backward while it fits. It emits at most one partial sentence per content, only when no
-  scored whole sentence fits, cutting solely at word boundaries with a 24-character minimum; leading
-  `user:`/`assistant:` role prefixes are prepended when a window starts inside a message. Selected
-  content keeps original order, sentence/paragraph/message joiners, a single trailing `[truncated]`
-  marker, and the `chars/4` budget invariant. No new dependencies.
+  messages into sentences with safe separators (no breaks inside abbreviations such as
+  `Mr.`/`Dr.`/`St.`/`No.`/`Fig.`/`Jr.`/`e.g.`/`p.ej.` or dotted acronyms such as `U.S.`/`U.K.`,
+  decimals or versions, URLs/emails/domains, or nested fenced code blocks tracked by fence length),
+  chooses the best sentence by query-term density (`score/chars`, tie-broken by order), and grows a
+  single contiguous window forward/backward while it fits. It emits at most one partial sentence per
+  content, only when no scored whole sentence fits, cutting solely at word boundaries with a
+  24-character minimum and avoiding trailing abbreviations; giant single-sentence partials use a
+  centered query excerpt marked with `… ` / ` …`, and tiny budgets omit the result instead of
+  returning an unrelated unscored sentence. Leading `user:`/`assistant:` role prefixes are prepended
+  when a window starts inside a message and propagate across blank-line continuation paragraphs;
+  list items and fence neighbors keep newline joiners. Selected content keeps original order, a single
+  trailing `[truncated]` marker (not duplicated when the body already ends with it), and the
+  `chars/4` budget invariant. No new dependencies.
 - **Fair-share `--max-tokens` evidence allocation.** `memory search --max-tokens` (and
   `muninn_search` `maxTokens`/`max_tokens`) no longer lets the first result consume the whole cap:
   each of the `k` results reserves a minimum quota (default 7 estimated tokens; optional
