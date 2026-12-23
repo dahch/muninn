@@ -149,6 +149,22 @@ describe("multi-window budget packing", () => {
     );
   });
 
+  it("does not let rare-heavy non-query units outrank query-matched units", () => {
+    const querySentence =
+      "This particular notification identifies the kestrel event for the operator.";
+    const rareHeavy = "Quasar xylophone zephyr narwhal pangolin.";
+    const content = `${querySentence} ${rareHeavy}`;
+
+    const budget = applySearchBudget([makeResult("rare-guard", content)], {
+      query: "kestrel",
+      maxTokens: 24,
+    });
+
+    expect(budget.results).toHaveLength(1);
+    expect(budget.results[0]!.content).toContain("kestrel");
+    expect(budget.results[0]!.content).not.toContain("Quasar");
+  });
+
   it("never seeds a window with a non-query sentence when query-matched units exist", () => {
     const fixtureB = [
       "user: How does the kestrel failover work?",
@@ -178,6 +194,7 @@ describe("multi-window budget packing", () => {
       maxTokens: 32,
     });
     expect(tight.usedTokens).toBeLessThanOrEqual(32);
+    expect(tight.results.length).toBeGreaterThan(0);
     for (const entry of tight.results) {
       expect(entry.content).toContain("kestrel");
     }

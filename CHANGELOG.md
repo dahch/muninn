@@ -124,6 +124,12 @@
 
 ### Fixed
 
+- **Rare-term scoring bonus restricted to query-matched units (`--max-tokens`).** The unit scorer
+  no longer adds the rare non-query term bonus to sentences without any query match, so rare-heavy
+  unrelated text cannot outrank query-bearing evidence. Offline analysis found 74/500 questions with
+  a non-query unit outscoring the best query-matched unit in the top-5 (6 in top-1); LongMemEval-S
+  (500 questions, per-question `k=5`, 1024 tokens) measured recall@5 0.964, MRR@5 0.8956 and
+  answer-term coverage 0.700062, all unchanged with no per-question loss. No new dependencies.
 - **Normalized search query terms and capped query plans at 12 terms.** `extractSearchTerms` now
   lowercases terms, strips diacritics, normalizes edge and word-splitting punctuation/symbols while
   preserving emails, URLs, hashtags, paths, contractions and underscore/hyphen identifiers, drops

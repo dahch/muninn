@@ -673,7 +673,10 @@ function computeUnitScores(
     const roleBonus = /^user\s*:/i.test(unit.rolePrefix)
       ? USER_ROLE_BONUS
       : 0;
-    scores.push(queryDensity + rarePresence * RARE_TERM_WEIGHT + roleBonus);
+    const rareBonus = matchedQuery
+      ? rarePresence * RARE_TERM_WEIGHT
+      : 0;
+    scores.push(queryDensity + rareBonus + roleBonus);
     queryMatches.push(matchedQuery);
   });
   return { scores, queryMatches };
