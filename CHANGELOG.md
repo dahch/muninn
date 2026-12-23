@@ -124,6 +124,15 @@
 
 ### Fixed
 
+- **Multi-window sentence packing for `--max-tokens`.** Budgeted evidence selection now splits
+  paragraphs/messages into sentences with safe separators (abbreviations, acronyms, decimals,
+  URLs/emails/domains, nested fences), ranks candidate sentences by IDF-weighted query-term density
+  plus presence of rare non-query terms, and fills each result allocation with disjoint contiguous
+  sentence windows joined by ` … ` while respecting role prefixes, the 24-character partial minimum,
+  the single trailing `[truncated]` marker, and UTF-8 byte-aware `ceil(bytes/4)` budgets.
+  LongMemEval-S (500 questions, per-question `k=5`) measured answer-term coverage improving from
+  0.643 to 0.683 at 1024 tokens (0.731 to 0.762 at 2048) with recall@5 0.964, MRR@5 0.8941 and
+  tokens within budget. No new dependencies.
 - **Reverted sentence-level evidence packing (`--max-tokens`).** Reverts #24 to the fair-share
   chunk-based evidence selection after LongMemEval-S (500 questions, per-question `k=5`) measured
   answer-term coverage falling from 0.643 to 0.463 at 1024 tokens (0.731 to 0.590 at 2048, 0.528 to
