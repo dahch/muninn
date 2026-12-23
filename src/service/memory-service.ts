@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import Database from "better-sqlite3";
 import { assertDocPath } from "../util/path-safety.js";
 import { plural } from "../util/plural.js";
-import { planSearchQuery } from "./search-plan.js";
+import { MAX_SEARCH_TERMS, planSearchQuery } from "./search-plan.js";
 import {
   applySearchBudget,
   resolveSearchMaxTokens,
@@ -3517,7 +3517,7 @@ export class MemoryService implements IMemoryService {
     statusWhere: { clause: string; params: string[] };
     limit: number;
   }): Array<HandoffRow & { rank: number }> {
-    const terms = options.terms.filter(Boolean).slice(0, 8);
+    const terms = options.terms.filter(Boolean).slice(0, MAX_SEARCH_TERMS);
     if (terms.length === 0) return [];
     const columns = [
       "goal",
@@ -4059,7 +4059,7 @@ export class MemoryService implements IMemoryService {
   ): { rows: Array<Observation & { rank: number }>; failed: boolean } {
     const usable = terms
       .filter((term) => term.length >= 3)
-      .slice(0, 8)
+      .slice(0, MAX_SEARCH_TERMS)
       .map((term) => `"${term.replace(/"/g, "")}"`);
     if (usable.length === 0) return { rows: [], failed: false };
     return this.runFtsQuery(usable.join(" OR "), filter, limit, "observations_trigram");
@@ -4078,7 +4078,7 @@ export class MemoryService implements IMemoryService {
       return new Set();
     }
     const patterns = terms
-      .slice(0, 8)
+      .slice(0, MAX_SEARCH_TERMS)
       .map((term) => `%${term.toLocaleLowerCase()}%`);
     try {
       const where = patterns.map(() => "lower(e.identifier) LIKE ?").join(" OR ");
