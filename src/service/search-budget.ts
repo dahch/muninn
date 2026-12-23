@@ -863,18 +863,23 @@ function renderUnitWindows(
 function fitPartialContent(
   units: ContentUnit[],
   prioritized: Array<{ index: number; score: number; order: number }>,
+  queryMatches: boolean[],
+  restrictToQuery: boolean,
   available: number,
   maxChars: number,
   suffix: string,
   terms: string[]
 ): string | null {
   for (const entry of prioritized) {
+    if (restrictToQuery && !queryMatches[entry.index]) continue;
     const unit = units[entry.index]!;
     if (unit.atomic) continue;
     const prefixLen = rolePrefixLength(unit);
     const room = available - prefixLen;
     if (room <= 0) continue;
-    const unitHasQuery = containsAnyTerm(unit.text, terms);
+    const unitHasQuery =
+      queryMatches[entry.index] === true ||
+      containsAnyTerm(unit.text, terms);
     let piece = safePartialPrefix(unit.text, room);
     if (unitHasQuery && (!piece || !containsAnyTerm(piece, terms))) {
       const excerpt = buildCenteredExcerpt(unit.text, room, terms);
@@ -908,6 +913,7 @@ function fitContent(
   if (units.length === 0) return null;
   const { scores, queryMatches } = computeUnitScores(units, terms);
   const prioritized = prioritizedUnits(units, scores);
+  const restrictToQuery = queryMatches.some(Boolean);
 
   const covered = new Array<boolean>(units.length).fill(false);
   const windows: ContentWindow[] = [];
@@ -915,6 +921,7 @@ function fitContent(
   for (const entry of prioritized) {
     const index = entry.index;
     if (covered[index]) continue;
+    if (restrictToQuery && !queryMatches[index]) continue;
     const unit = units[index]!;
     const separatorCost =
       windows.length > 0 ? utf8Length(WINDOW_JOINER) : 0;
@@ -950,10 +957,44 @@ function fitContent(
     usedChars += separatorCost + windowLength;
   }
 
+  if (windows.length > 0 && usedChars < available) {
+    windows.sort((left, right) => left.start - right.start);
+    let progressed = true;
+    while (progressed) {
+      progressed = false;
+      for (const window of windows) {
+        if (window.end + 1 < units.length && !covered[window.end + 1]) {
+          const added = forwardExtensionLength(units, window.end, window.end + 1);
+          if (usedChars + added <= available) {
+            window.end += 1;
+            covered[window.end] = true;
+            usedChars += added;
+            progressed = true;
+          }
+        }
+        if (window.start > 0 && !covered[window.start - 1]) {
+          const added = backwardExtensionLength(
+            units,
+            window.start,
+            window.start - 1
+          );
+          if (usedChars + added <= available) {
+            window.start -= 1;
+            covered[window.start] = true;
+            usedChars += added;
+            progressed = true;
+          }
+        }
+      }
+    }
+  }
+
   if (windows.length === 0) {
     const partial = fitPartialContent(
       units,
       prioritized,
+      queryMatches,
+      restrictToQuery,
       available,
       maxChars,
       suffix,

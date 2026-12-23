@@ -129,7 +129,9 @@
   URLs/emails/domains, nested fences), ranks candidate sentences by IDF-weighted query-term density
   plus presence of rare non-query terms, and fills each result allocation with disjoint contiguous
   sentence windows joined by ` … ` while respecting role prefixes, the 24-character partial minimum,
-  the single trailing `[truncated]` marker, and UTF-8 byte-aware `ceil(bytes/4)` budgets.
+  the single trailing `[truncated]` marker, and UTF-8 byte-aware `ceil(bytes/4)` budgets. Window
+  seeds are restricted to query-matched sentences whenever any exist (falling back to a
+  query-bearing partial excerpt rather than unrelated text).
   LongMemEval-S (500 questions, per-question `k=5`) measured answer-term coverage improving from
   0.643 to 0.683 at 1024 tokens (0.731 to 0.762 at 2048) with recall@5 0.964, MRR@5 0.8941 and
   tokens within budget. No new dependencies.

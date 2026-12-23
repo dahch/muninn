@@ -148,6 +148,48 @@ describe("multi-window budget packing", () => {
       "assistant: Continuation mentions roleblankterm here."
     );
   });
+
+  it("never seeds a window with a non-query sentence when query-matched units exist", () => {
+    const fixtureB = [
+      "user: How does the kestrel failover work?",
+      "",
+      "assistant: The kestrel failover restarts the standby node and checks the kestrel dashboard. Then it confirms replication health before returning traffic.",
+      "",
+      "Checklist for kestrel:",
+      "- verify the kestrel lock",
+      "- restart the kestrel worker",
+      "- confirm the kestrel metric",
+      "",
+      "```bash",
+      "systemctl restart kestrel-service",
+      "journalctl -u kestrel-service --since today",
+      "```",
+      "",
+      "Contact ops@example.com about the kestrel incident at https://example.com/very/long/path/that/will/not/fit/kestrel/incident and continue with kestrel notes.",
+    ].join("\n");
+    const result = {
+      ...makeResult("fixture-b", fixtureB),
+      topic_key: "budget.search",
+      title: "Chunked retrieval note",
+    } as unknown as SearchResult;
+
+    const tight = applySearchBudget([result], {
+      query: "kestrel",
+      maxTokens: 32,
+    });
+    expect(tight.usedTokens).toBeLessThanOrEqual(32);
+    for (const entry of tight.results) {
+      expect(entry.content).toContain("kestrel");
+    }
+
+    const full = applySearchBudget([result], {
+      query: "kestrel",
+      maxTokens: 1024,
+    });
+    expect(full.results).toHaveLength(1);
+    expect(full.results[0]!.content).toBe(fixtureB);
+    expect(full.results[0]!.truncated).toBe(false);
+  });
 });
 
 describe("unbudgeted search byte identity", () => {
