@@ -124,6 +124,18 @@
 
 ### Fixed
 
+- **Fair-share `--max-tokens` evidence allocation.** `memory search --max-tokens` (and
+  `muninn_search` `maxTokens`/`max_tokens`) no longer lets the first result consume the whole cap:
+  each of the `k` results reserves a minimum quota (default 7 estimated tokens; optional
+  `minTokensPerResult` and `k` in the library), the remainder is distributed proportionally to
+  rank/score and query-term presence in chunks, and every kept result retains its highest-scoring
+  chunk. Tight budgets degrade gracefully by returning only results with non-empty evidence within
+  the `<= N` estimated-token cap (`truncated` and `[truncated]` contracts unchanged; searches without
+  the flag are unchanged). The memory-retrieval harness now reports the unbudgeted ranking reference
+  (`ranking.recallAtK`, MRR, precision, evidence/answer coverage, returned results and injected
+  tokens) separately from the budgeted-evidence metrics, adds `returnedResults` per question and
+  aggregate, and renders a ranking-vs-budgeted comparison when `--max-tokens` is set.
+  No new dependencies.
 - **Bare symbol strings could silently create ghost entities.** Saving an observation with bare names
   such as `["registerPwa","isProductionBuild"]` (MCP `muninn_save`, library `saveObservation` and
   `linkSymbol`) used to store `module` entities with `file_path='unknown'` and link them to the
