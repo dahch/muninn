@@ -9,7 +9,11 @@ export const TOPIC_KEY_PREFIX = "longmemeval.";
 export const DEFAULT_K = 5;
 export const MAX_K = 20;
 export const DEFAULT_KERNEL_BUDGET = 2000;
-export const RESULTS_SCHEMA = 1;
+export const RESULTS_SCHEMA = 2;
+export const MODE_PER_QUESTION = "per-question";
+export const MODE_POOLED = "pooled";
+export const DEFAULT_MODE = MODE_PER_QUESTION;
+export const POOLED_KERNEL_MAX_BRIEF_TOKENS = 1_000_000;
 export const RANKING_MODEL_ID = "muninn-search-lexical-tiered-v1";
 export const RANKING_MODEL_DESCRIPTION =
   "MemoryService.search() — tiered FTS5 BM25 + topic-key boost + recency + entity boost (project scope)";
@@ -20,13 +24,13 @@ export const USAGE = `Muninn memory-retrieval harness
 
 Usage:
   node bench/memory-retrieval/run.mjs ingest --dataset <dataset.json>
-        [--home <dir>] [--project <dir>] [--out <dir>] [--json]
+        [--home <dir>] [--project <dir>] [--out <dir>] [--pooled] [--keep-project] [--json]
   node bench/memory-retrieval/run.mjs eval --dataset <dataset.json> --out <dir>
         [--home <dir>] [--project <dir>] [--k <1..20>] [--kernel-budget <tokens>]
-        [--model <label>] [--json]
+        [--model <label>] [--pooled] [--keep-project] [--json]
   node bench/memory-retrieval/run.mjs all --dataset <dataset.json> --out <dir>
         [--home <dir>] [--project <dir>] [--k <1..20>] [--kernel-budget <tokens>]
-        [--model <label>] [--json]
+        [--model <label>] [--pooled] [--keep-project] [--json]
   node bench/memory-retrieval/run.mjs help
 
 Dataset format: LongMemEval-S JSON array of questions with question_id, question,
@@ -34,24 +38,41 @@ answer, haystack_sessions (list of {role, content} message lists),
 haystack_session_ids and answer_session_ids.
 
 Commands:
-  ingest  Ingest every unique haystack session as one Muninn observation (category
-          note, topicKey longmemeval.<session_id>, scope project) into an isolated
-          MUNINN_HOME/project and measure elapsed time.
-  eval    Run MemoryService.search() for each question at top-k (default 5) and
-          report recall@k, MRR, precision@k, injected tokens, query latency
-          p50/p95 and full-context baselines (haystack dump, memory brief, kernel).
-  all     Run ingest followed by eval in one isolated home/project.
+  ingest  Default per-question: for each question, create an isolated project under
+          <project>/questions/q-NNNN, ingest only that question's haystack sessions
+          (category note, topicKey longmemeval.<session_id>, scope project), time it,
+          then delete the project and its storage unless --keep-project. With --pooled,
+          ingest every unique haystack session once into one shared project.
+  eval    Default per-question: ingest each question's isolated haystack project, run
+          MemoryService.search() at top-k (default 5), measure query latency, then delete
+          the project unless --keep-project. With --pooled, evaluate the shared project.
+          Reports recall@k, MRR, precision@k, injected tokens, latency p50/p95 and
+          full-context baselines (full haystack dump, full memory brief, memory kernel).
+  all     Run ingest and eval in one isolated home (per-question by default, pooled with
+          --pooled).
+
+Protocols:
+  per-question (default)  Each question is evaluated against ONLY its own haystack in a
+                          fresh project under a shared scratch MUNINN_HOME; projects are
+                          removed between questions unless --keep-project.
+  pooled (--pooled)       All unique haystack sessions are ingested into one shared
+                          project and every question searches the pooled corpus.
 
 Options:
   --dataset <path>       LongMemEval-S JSON dataset (required)
-  --home <dir>           Isolated MUNINN_HOME (default: tmp/muninn-memory-retrieval/<sha>)
-  --project <dir>        Isolated project root (default: tmp/muninn-memory-retrieval/<sha>)
+  --home <dir>           Isolated MUNINN_HOME reused across questions
+                         (default: tmp/muninn-memory-retrieval/<sha>/home)
+  --project <dir>        Isolated project root (pooled) or per-question project base
+                         (default: tmp/muninn-memory-retrieval/<sha>/project)
   --out <dir>            Output directory for results.md, results.json, timings.json
                          (required for eval/all; optional ingest.json for ingest)
   --k <n>                Top-k for search ranking, integer 1..20 (default ${DEFAULT_K})
   --kernel-budget <n>    memory kernel token budget (default ${DEFAULT_KERNEL_BUDGET})
   --budget <n>           Alias of --kernel-budget
   --model <label>        Ranking model label written to results.json (default ${RANKING_MODEL_ID})
+  --pooled               Use the legacy pooled-corpus protocol instead of per-question
+  --per-question         Explicitly select the default per-question protocol
+  --keep-project         Keep per-question projects and storage instead of deleting them
   --json                 Print JSON instead of Markdown/summary text
   -h, --help             Show this help
 `;
@@ -94,6 +115,250 @@ export function nearestRankPercentile(values, percentile) {
 
 export function estimateTokens(text) {
   return Math.ceil(Buffer.byteLength(String(text ?? ""), "utf8") / 4);
+}
+
+export function estimateJoinedTokens(texts, separator = "\n\n") {
+  const separatorBytes = Buffer.byteLength(separator, "utf8");
+  let bytes = 0;
+  let count = 0;
+  for (const text of texts) {
+    if (count > 0) bytes += separatorBytes;
+    bytes += Buffer.byteLength(String(text ?? ""), "utf8");
+    count += 1;
+  }
+  return { bytes, tokens: Math.ceil(bytes / 4) };
+}
+
+function groupDigits(value) {
+  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+function pluralLabel(count, singular, pluralForm = `${singular}s`) {
+  return `${count} ${count === 1 ? singular : pluralForm}`;
+}
+
+function queryRowCount(db, sql, ...params) {
+  try {
+    const row = db.prepare(sql).get(...params);
+    return Number(row?.count ?? 0);
+  } catch {
+    return null;
+  }
+}
+
+export function estimateHaystackDump(dataset, question) {
+  const texts = [];
+  for (const sessionId of question.haystackSessionIds ?? []) {
+    texts.push(dataset.sessionsById.get(sessionId)?.text ?? "");
+  }
+  return estimateJoinedTokens(texts, "\n\n");
+}
+
+export function estimateSearchContextTokens(results) {
+  let bytes = 0;
+  (results ?? []).forEach((result, index) => {
+    if (index > 0) bytes += 2;
+    const entry = `[${index + 1}] ${result.topic_key ?? ""}\n${result.title ?? ""}\n${result.content ?? ""}`;
+    bytes += Buffer.byteLength(entry, "utf8");
+  });
+  return { bytes, tokens: Math.ceil(bytes / 4) };
+}
+
+/**
+ * Estimates the complete `memory brief` (`budgetChars: "all"`, detail full) token
+ * count without materializing the rendered Markdown string. Observations are
+ * streamed row by row from SQLite so a pooled corpus of ~19k sessions stays
+ * memory-bounded instead of building a multi-hundred-megabyte string twice.
+ *
+ * The streaming path is exact for benchmark projects (note-only observations,
+ * no decisions/handoffs/code graph); projects with those extra sections fall
+ * back to the library brief.
+ */
+export function estimateFullBriefTokens(service) {
+  const db = service?.db;
+  const project = service?.currentProject;
+  const canStream =
+    db &&
+    typeof db.prepare === "function" &&
+    project &&
+    typeof project.id === "string";
+
+  if (canStream) {
+    const projectId = project.id;
+    const obsCount = queryRowCount(
+      db,
+      "SELECT COUNT(*) AS count FROM observations WHERE project_id = ?",
+      projectId
+    );
+    const entityCount =
+      queryRowCount(
+        db,
+        "SELECT COUNT(*) AS count FROM entities WHERE project_id = ?",
+        projectId
+      ) ?? 0;
+    const linkCount =
+      queryRowCount(
+        db,
+        `SELECT COUNT(*) AS count FROM observation_entities oe
+         JOIN observations o ON o.id = oe.observation_id
+         WHERE o.project_id = ?`,
+        projectId
+      ) ?? 0;
+    const activeDecisionCount = queryRowCount(
+      db,
+      "SELECT COUNT(*) AS count FROM observations WHERE project_id = ? AND category = 'decision' AND status = 'active'",
+      projectId
+    );
+    const handoffCount = queryRowCount(
+      db,
+      "SELECT COUNT(*) AS count FROM handoffs WHERE project_id = ?",
+      projectId
+    );
+    const codeFiles = queryRowCount(
+      db,
+      "SELECT COUNT(*) AS count FROM code_files WHERE project_id = ?",
+      projectId
+    );
+    const codeSymbols = queryRowCount(
+      db,
+      "SELECT COUNT(*) AS count FROM code_symbols WHERE project_id = ?",
+      projectId
+    );
+    const codeEdges = queryRowCount(
+      db,
+      "SELECT COUNT(*) AS count FROM code_edges WHERE project_id = ?",
+      projectId
+    );
+    const indexRoots = queryRowCount(
+      db,
+      "SELECT COUNT(*) AS count FROM code_index_roots WHERE project_id = ?",
+      projectId
+    );
+
+    const unsupported =
+      obsCount === null ||
+      activeDecisionCount === null ||
+      handoffCount === null ||
+      codeFiles === null ||
+      codeSymbols === null ||
+      codeEdges === null ||
+      indexRoots === null ||
+      activeDecisionCount > 0 ||
+      handoffCount > 0 ||
+      codeFiles > 0 ||
+      codeSymbols > 0 ||
+      codeEdges > 0 ||
+      indexRoots > 0;
+
+    if (!unsupported) {
+      const acc = { chars: 0, bytes: 0, chunks: 0 };
+      const addChunk = (text) => {
+        if (acc.chunks > 0) {
+          acc.chars += 1;
+          acc.bytes += 1;
+        }
+        acc.chunks += 1;
+        acc.chars += text.length;
+        acc.bytes += Buffer.byteLength(text, "utf8");
+      };
+      const addLines = (lines) => {
+        for (const line of lines) addChunk(line);
+      };
+      const projectName = project.name ?? "project";
+      const rootPath = project.root_path ?? "";
+
+      addLines([
+        `# Session Brief: ${projectName}`,
+        "",
+        "## Project",
+        `- Name: ${projectName}`,
+        `- Root: \`${rootPath}\``,
+        `- ID: \`${projectId}\``,
+      ]);
+      if (project.git_remote) {
+        addChunk(`- Git remote: ${project.git_remote}`);
+      }
+      addLines([
+        "",
+        "## Counts",
+        `- Observations: ${obsCount}`,
+        `- Entities: ${entityCount}`,
+        `- Links: ${linkCount}`,
+        "",
+        "## Code graph",
+        "- 0 file(s), 0 symbol(s), 0 edge(s)",
+        "- STALE: the code graph is empty. Run `muninn index` or `muninn_project` with action `index` before trusting graph answers.",
+      ]);
+
+      let lastBlock = null;
+      if (obsCount > 0) {
+        addLines(["", "## Recent Activity"]);
+        const rows = db
+          .prepare(
+            `SELECT title, category, content, topic_key, status, superseded_by
+             FROM observations WHERE project_id = ? ORDER BY rowid ASC`
+          )
+          .iterate(projectId);
+        for (const row of rows) {
+          const supersededLabel =
+            row.status === "superseded"
+              ? ` — SUPERSEDED${
+                  row.superseded_by
+                    ? ` (replaced by \`${row.superseded_by}\`)`
+                    : ""
+                }`
+              : "";
+          const lines = [
+            `- **${row.title}** \`[${row.category}]\`${supersededLabel}`,
+          ];
+          if (row.topic_key) {
+            lines.push(`  Topic key: \`${row.topic_key}\``);
+          }
+          for (const contentLine of String(row.content ?? "").split(/\r?\n/)) {
+            lines.push(`  ${contentLine}`);
+          }
+          const block = lines.join("\n");
+          addChunk(block);
+          lastBlock = block;
+        }
+      }
+
+      if (lastBlock) {
+        const trailing = lastBlock.match(/\s+$/u);
+        if (trailing) {
+          acc.chars -= trailing[0].length;
+          acc.bytes -= Buffer.byteLength(trailing[0], "utf8");
+        }
+      }
+
+      const diagnostics =
+        `_Full brief: ${groupDigits(acc.chars)} characters of content` +
+        ` · ${pluralLabel(activeDecisionCount ?? 0, "active decision")}` +
+        ` · ${pluralLabel(obsCount, "recent observation")}` +
+        ` · 0 indexed symbols · 0 related symbols · 0 global preferences_`;
+      const fullBytes =
+        acc.bytes + 2 + Buffer.byteLength(diagnostics, "utf8");
+      return {
+        tokens: Math.ceil(fullBytes / 4),
+        bytes: fullBytes,
+        characters: acc.chars,
+        observations: obsCount,
+        streamed: true,
+      };
+    }
+  }
+
+  const markdown =
+    service?.getSessionBrief?.({ budgetChars: "all", detail: "full" })
+      ?.markdown ?? "";
+  const bytes = Buffer.byteLength(markdown, "utf8");
+  return {
+    tokens: Math.ceil(bytes / 4),
+    bytes,
+    characters: markdown.length,
+    observations: null,
+    streamed: false,
+  };
 }
 
 function contentToString(content) {
@@ -466,21 +731,6 @@ function coverageFromContextText(text, answerSessionIds) {
   };
 }
 
-function coverageFromSessionIds(answerSessionIds, sessionIds) {
-  const ids = [...new Set((answerSessionIds ?? []).map(String))];
-  if (ids.length === 0) return { coverage: 0, hit: 0, matched: 0 };
-  const available = new Set((sessionIds ?? []).map(String));
-  let matched = 0;
-  for (const id of ids) {
-    if (available.has(id)) matched += 1;
-  }
-  return {
-    coverage: matched / ids.length,
-    hit: matched > 0 ? 1 : 0,
-    matched,
-  };
-}
-
 const METRIC_DEFINITIONS = {
   recallAtK:
     "1 when at least one answer_session_ids value appears among the top-k search results, else 0; aggregated as the mean (hit rate).",
@@ -493,85 +743,108 @@ const METRIC_DEFINITIONS = {
   injectedTokens: `${SEARCH_CONTEXT_RULE}`,
   baselines: {
     fullHaystackDump:
-      "Per-question complete haystack serialized as role/content transcripts; tokens = ceil(UTF-8 bytes / 4); evidence coverage is exact membership of answer_session_ids in that question's haystack.",
+      "Per-question complete haystack serialized as role/content transcripts; tokens = ceil(UTF-8 bytes / 4) accumulated incrementally without joining the transcript; evidence coverage is 1.0 by construction (answer_session_ids are selected from that haystack) and is reported as N/A.",
     memoryBriefFull:
-      'Complete project `memory brief` (budgetChars="all", detail full) Markdown; same full-memory context for every question; tokens = ceil(UTF-8 bytes / 4); coverage is approximate via `longmemeval.<id>` topic keys present in the brief text.',
+      'Complete project `memory brief` (budgetChars="all", detail full) Markdown; tokens = ceil(UTF-8 bytes / 4) estimated by streaming observation rows without joining the full brief text; evidence coverage is 1.0 by construction for the project holding the haystack and is reported as N/A.',
     memoryKernel:
-      "Budgeted project `memory kernel --budget N` Markdown; same full-memory context for every question; tokens = ceil(UTF-8 bytes / 4); coverage is approximate via topic keys present in the kernel text.",
+      "Budgeted project `memory kernel --budget N` Markdown; per-question evaluates one kernel on each question's isolated project, while pooled evaluates the shared corpus only when it is memory-bounded and carries evidence (otherwise N/A); tokens = ceil(UTF-8 bytes / 4); coverage approximates evidence via `longmemeval.<id>` topic keys present in the kernel text.",
   },
 };
 
-export function evaluateDataset({
-  dataset,
+function tokenStats(values) {
+  const nums = values.filter((value) => Number.isFinite(value));
+  return {
+    mean: roundNumber(mean(nums)),
+    total: sum(nums),
+    min: nums.length > 0 ? Math.min(...nums) : 0,
+    max: nums.length > 0 ? Math.max(...nums) : 0,
+  };
+}
+
+function buildQueryTiming(perQuestion, latencySamples) {
+  return {
+    count: latencySamples.length,
+    perQuestion: perQuestion.map((question, index) => ({
+      questionId: question.questionId,
+      latencyMs: roundNumber(latencySamples[index], 3),
+    })),
+    p50Ms: roundNumber(nearestRankPercentile(latencySamples, 0.5), 3),
+    p95Ms: roundNumber(nearestRankPercentile(latencySamples, 0.95), 3),
+    meanMs: roundNumber(mean(latencySamples), 3),
+  };
+}
+
+function evaluateQuestionOnService({
+  question,
+  k,
   service,
-  k = DEFAULT_K,
-  kernelBudget = DEFAULT_KERNEL_BUDGET,
-  modelName = RANKING_MODEL_ID,
-  clock = () => performance.now(),
+  dataset,
+  clock,
+  briefInfo,
+  kernelInfo,
+  kernelBudget,
+  mode,
 }) {
-  const brief = service.getSessionBrief({ budgetChars: "all", detail: "full" });
-  const briefMarkdown = brief?.markdown ?? "";
-  const briefBytes = Buffer.byteLength(briefMarkdown, "utf8");
-  const briefTokens = Math.ceil(briefBytes / 4);
+  const started = clock();
+  const results = service.search({ query: question.question, limit: k });
+  const latencyMs = clock() - started;
 
-  const kernel = service.getKernel({ budget: kernelBudget });
-  const kernelMarkdown = kernel?.markdown ?? "";
-  const kernelBytes = Buffer.byteLength(kernelMarkdown, "utf8");
-  const kernelTokens = Math.ceil(kernelBytes / 4);
+  const top = results.slice(0, k);
+  const retrievedSessionIds = top.map((result) =>
+    sessionIdFromTopicKey(result.topic_key)
+  );
+  const retrieved = top.map((result, index) => ({
+    rank: index + 1,
+    sessionId: sessionIdFromTopicKey(result.topic_key),
+    topicKey: result.topic_key ?? null,
+    title: result.title ?? "",
+  }));
 
-  const perQuestion = [];
-  const latencySamples = [];
+  const metrics = computeRetrievalMetrics({
+    retrievedSessionIds,
+    answerSessionIds: question.answerSessionIds,
+    k,
+  });
+  const injected = estimateSearchContextTokens(top);
+  const dump = estimateHaystackDump(dataset, question);
 
-  for (const question of dataset.questions) {
-    const started = clock();
-    const results = service.search({ query: question.question, limit: k });
-    const latencyMs = clock() - started;
-    latencySamples.push(latencyMs);
-
-    const top = results.slice(0, k);
-    const retrievedSessionIds = top.map((result) =>
-      sessionIdFromTopicKey(result.topic_key)
-    );
-    const retrieved = top.map((result, index) => ({
-      rank: index + 1,
-      sessionId: sessionIdFromTopicKey(result.topic_key),
-      topicKey: result.topic_key ?? null,
-      title: result.title ?? "",
-    }));
-
-    const metrics = computeRetrievalMetrics({
-      retrievedSessionIds,
-      answerSessionIds: question.answerSessionIds,
-      k,
-    });
-    const contextText = formatSearchContext(top);
-    const returnedBytes = Buffer.byteLength(contextText, "utf8");
-    const injectedTokens = Math.ceil(returnedBytes / 4);
-
-    const dumpText = question.haystackSessionIds
-      .map((sessionId) => dataset.sessionsById.get(sessionId)?.text ?? "")
-      .join("\n\n");
-    const dumpBytes = Buffer.byteLength(dumpText, "utf8");
-    const dumpTokens = Math.ceil(dumpBytes / 4);
-    const dumpCoverage = coverageFromSessionIds(
-      question.answerSessionIds,
-      question.haystackSessionIds
-    );
-    const briefCoverage = coverageFromContextText(
-      briefMarkdown,
-      question.answerSessionIds
-    );
+  let memoryKernel;
+  if (kernelInfo?.available) {
     const kernelCoverage = coverageFromContextText(
-      kernelMarkdown,
+      kernelInfo.markdown,
       question.answerSessionIds
     );
+    memoryKernel = {
+      tokens: kernelInfo.tokens,
+      bytes: kernelInfo.bytes,
+      budgetTokens: kernelBudget,
+      available: true,
+      evidenceCoverage: roundNumber(kernelCoverage.coverage),
+      evidenceHit: kernelCoverage.hit,
+    };
+  } else {
+    memoryKernel = {
+      tokens: null,
+      bytes: null,
+      budgetTokens: kernelBudget,
+      available: false,
+      evidenceCoverage: null,
+      evidenceHit: null,
+      reason:
+        kernelInfo?.reason ??
+        "memory kernel baseline is not available for this protocol",
+    };
+  }
 
-    perQuestion.push({
+  return {
+    latencyMs,
+    record: {
       questionId: question.id,
       question: question.question,
       answer: question.answer,
       answerSessionIds: question.answerSessionIds,
       k,
+      protocol: mode,
       retrieved,
       metrics: {
         recallAtK: metrics.recallAtK,
@@ -580,40 +853,110 @@ export function evaluateDataset({
         evidenceHits: metrics.evidenceHits,
         evidenceCoverageAtK: roundNumber(metrics.evidenceCoverageAtK),
         firstEvidenceRank: metrics.firstEvidenceRank,
-        injectedTokens,
-        returnedBytes,
+        injectedTokens: injected.tokens,
+        returnedBytes: injected.bytes,
       },
       baselines: {
         fullHaystackDump: {
-          tokens: dumpTokens,
-          bytes: dumpBytes,
-          evidenceCoverage: roundNumber(dumpCoverage.coverage),
-          evidenceHit: dumpCoverage.hit,
+          tokens: dump.tokens,
+          bytes: dump.bytes,
+          byConstruction: true,
+          evidenceCoverage: null,
+          evidenceHit: null,
         },
         memoryBriefFull: {
-          tokens: briefTokens,
-          bytes: briefBytes,
-          evidenceCoverage: roundNumber(briefCoverage.coverage),
-          evidenceHit: briefCoverage.hit,
+          tokens: briefInfo?.tokens ?? 0,
+          bytes: briefInfo?.bytes ?? 0,
+          byConstruction: true,
+          evidenceCoverage: null,
+          evidenceHit: null,
         },
-        memoryKernel: {
-          tokens: kernelTokens,
-          bytes: kernelBytes,
-          budgetTokens: kernelBudget,
-          evidenceCoverage: roundNumber(kernelCoverage.coverage),
-          evidenceHit: kernelCoverage.hit,
-        },
+        memoryKernel,
       },
-    });
-  }
+    },
+  };
+}
 
-  const dumpTokensList = perQuestion.map(
-    (question) => question.baselines.fullHaystackDump.tokens
-  );
+function buildAggregate({
+  mode,
+  perQuestion,
+  briefWhole,
+  kernelWhole,
+  kernelBudget,
+}) {
   const injectedTokensList = perQuestion.map(
     (question) => question.metrics.injectedTokens
   );
-  const aggregate = {
+  const dumpTokensList = perQuestion.map(
+    (question) => question.baselines.fullHaystackDump.tokens
+  );
+  const briefTokensList = perQuestion.map(
+    (question) => question.baselines.memoryBriefFull.tokens
+  );
+  const kernelBaselines = perQuestion.map(
+    (question) => question.baselines.memoryKernel
+  );
+  const kernelAvailable =
+    mode === MODE_PER_QUESTION
+      ? true
+      : Boolean(kernelWhole?.available) &&
+        kernelBaselines.some((baseline) => baseline.available !== false);
+  const kernelTokensList = kernelBaselines
+    .filter(
+      (baseline) => baseline.available !== false && Number.isFinite(baseline.tokens)
+    )
+    .map((baseline) => baseline.tokens);
+  const kernelBytesList = kernelBaselines
+    .filter(
+      (baseline) => baseline.available !== false && Number.isFinite(baseline.bytes)
+    )
+    .map((baseline) => baseline.bytes);
+
+  let memoryKernel;
+  if (kernelAvailable) {
+    const tokens =
+      mode === MODE_POOLED
+        ? {
+            value: kernelWhole?.tokens ?? kernelTokensList[0] ?? 0,
+            bytes: kernelWhole?.bytes ?? kernelBytesList[0] ?? 0,
+          }
+        : tokenStats(kernelTokensList);
+    memoryKernel = {
+      description: METRIC_DEFINITIONS.baselines.memoryKernel,
+      budgetTokens: kernelBudget,
+      available: true,
+      tokens,
+      evidenceCoverageMean: roundNumber(
+        mean(kernelBaselines.map((baseline) => baseline.evidenceCoverage ?? 0))
+      ),
+      evidenceHitRate: roundNumber(
+        mean(kernelBaselines.map((baseline) => baseline.evidenceHit ?? 0))
+      ),
+    };
+  } else {
+    memoryKernel = {
+      description: METRIC_DEFINITIONS.baselines.memoryKernel,
+      budgetTokens: kernelBudget,
+      available: false,
+      tokens: null,
+      evidenceCoverageMean: null,
+      evidenceHitRate: null,
+      reason:
+        kernelWhole?.reason ??
+        kernelBaselines.find((baseline) => baseline.reason)?.reason ??
+        "No evidence signal for the memory kernel baseline in this protocol.",
+    };
+  }
+
+  const briefTokens =
+    mode === MODE_POOLED
+      ? {
+          value: briefWhole?.tokens ?? 0,
+          bytes: briefWhole?.bytes ?? 0,
+        }
+      : tokenStats(briefTokensList);
+
+  return {
     questions: perQuestion.length,
     recallAtK: roundNumber(
       mean(perQuestion.map((question) => question.metrics.recallAtK))
@@ -627,93 +970,63 @@ export function evaluateDataset({
     evidenceCoverageAtK: roundNumber(
       mean(perQuestion.map((question) => question.metrics.evidenceCoverageAtK))
     ),
-    injectedTokens: {
-      mean: roundNumber(mean(injectedTokensList)),
-      total: sum(injectedTokensList),
-      min: injectedTokensList.length > 0 ? Math.min(...injectedTokensList) : 0,
-      max: injectedTokensList.length > 0 ? Math.max(...injectedTokensList) : 0,
-    },
+    injectedTokens: tokenStats(injectedTokensList),
     baselines: {
       fullHaystackDump: {
         description: METRIC_DEFINITIONS.baselines.fullHaystackDump,
-        tokens: {
-          mean: roundNumber(mean(dumpTokensList)),
-          total: sum(dumpTokensList),
-          min: dumpTokensList.length > 0 ? Math.min(...dumpTokensList) : 0,
-          max: dumpTokensList.length > 0 ? Math.max(...dumpTokensList) : 0,
-        },
-        evidenceCoverageMean: roundNumber(
-          mean(
-            perQuestion.map(
-              (question) =>
-                question.baselines.fullHaystackDump.evidenceCoverage
-            )
-          )
-        ),
-        evidenceHitRate: roundNumber(
-          mean(
-            perQuestion.map(
-              (question) => question.baselines.fullHaystackDump.evidenceHit
-            )
-          )
-        ),
+        byConstruction: true,
+        coverageNote:
+          "Evidence coverage is 1.0 by construction because answer_session_ids are selected from this question's haystack; reported as N/A.",
+        tokens: tokenStats(dumpTokensList),
+        evidenceCoverageMean: null,
+        evidenceHitRate: null,
       },
       memoryBriefFull: {
         description: METRIC_DEFINITIONS.baselines.memoryBriefFull,
-        tokens: {
-          value: briefTokens,
-          bytes: briefBytes,
-        },
-        evidenceCoverageMean: roundNumber(
-          mean(
-            perQuestion.map(
-              (question) =>
-                question.baselines.memoryBriefFull.evidenceCoverage
-            )
-          )
-        ),
-        evidenceHitRate: roundNumber(
-          mean(
-            perQuestion.map(
-              (question) => question.baselines.memoryBriefFull.evidenceHit
-            )
-          )
-        ),
+        byConstruction: true,
+        coverageNote:
+          "Evidence coverage is 1.0 by construction for the project that holds the question haystack; reported as N/A.",
+        tokens: briefTokens,
+        evidenceCoverageMean: null,
+        evidenceHitRate: null,
       },
-      memoryKernel: {
-        description: METRIC_DEFINITIONS.baselines.memoryKernel,
-        budgetTokens: kernelBudget,
-        tokens: {
-          value: kernelTokens,
-          bytes: kernelBytes,
-        },
-        evidenceCoverageMean: roundNumber(
-          mean(
-            perQuestion.map(
-              (question) =>
-                question.baselines.memoryKernel.evidenceCoverage
-            )
-          )
-        ),
-        evidenceHitRate: roundNumber(
-          mean(
-            perQuestion.map(
-              (question) => question.baselines.memoryKernel.evidenceHit
-            )
-          )
-        ),
-      },
+      memoryKernel,
     },
   };
+}
 
-  const results = {
+function buildResults({
+  dataset,
+  mode,
+  k,
+  modelName,
+  perQuestion,
+  briefWhole,
+  kernelWhole,
+  kernelBudget,
+}) {
+  const aggregate = buildAggregate({
+    mode,
+    perQuestion,
+    briefWhole,
+    kernelWhole,
+    kernelBudget,
+  });
+  const datasetInfo = {
+    name: dataset.name,
+    sha256: dataset.sha256 ?? null,
+    questionCount: dataset.questions.length,
+    sessionCount: dataset.sessions.length,
+  };
+  if (mode === MODE_PER_QUESTION) {
+    datasetInfo.perQuestionSessionCount = sum(
+      dataset.questions.map((question) => question.haystackSessionIds.length)
+    );
+  }
+  return {
     schema: RESULTS_SCHEMA,
-    dataset: {
-      name: dataset.name,
-      sha256: dataset.sha256 ?? null,
-      questionCount: dataset.questions.length,
-      sessionCount: dataset.sessions.length,
-    },
+    mode,
+    dataset: datasetInfo,
     k,
     rankingModel: modelName,
     ranking: {
@@ -723,6 +1036,7 @@ export function evaluateDataset({
       config: {
         queryMode: "smart-tiered",
         scope: "project",
+        protocol: mode,
       },
     },
     metricDefinitions: METRIC_DEFINITIONS,
@@ -730,21 +1044,336 @@ export function evaluateDataset({
     aggregate,
     perQuestion,
   };
+}
 
-  const timing = {
-    query: {
-      count: latencySamples.length,
-      perQuestion: perQuestion.map((question, index) => ({
-        questionId: question.questionId,
-        latencyMs: roundNumber(latencySamples[index], 3),
-      })),
-      p50Ms: roundNumber(nearestRankPercentile(latencySamples, 0.5), 3),
-      p95Ms: roundNumber(nearestRankPercentile(latencySamples, 0.95), 3),
-      meanMs: roundNumber(mean(latencySamples), 3),
-    },
+export function evaluatePooledDataset({
+  dataset,
+  service,
+  k = DEFAULT_K,
+  kernelBudget = DEFAULT_KERNEL_BUDGET,
+  modelName = RANKING_MODEL_ID,
+  clock = () => performance.now(),
+}) {
+  const briefEstimate = estimateFullBriefTokens(service);
+  let kernelInfo;
+  if (briefEstimate.tokens <= POOLED_KERNEL_MAX_BRIEF_TOKENS) {
+    const kernel = service.getKernel({ budget: kernelBudget });
+    const markdown = kernel?.markdown ?? "";
+    kernelInfo = {
+      available: true,
+      tokens: estimateTokens(markdown),
+      bytes: Buffer.byteLength(markdown, "utf8"),
+      markdown,
+      reason: null,
+    };
+  } else {
+    kernelInfo = {
+      available: false,
+      tokens: null,
+      bytes: null,
+      markdown: null,
+      reason: `pooled project full-brief estimate ${briefEstimate.tokens} tokens exceeds the memory-safe kernel baseline cap (${POOLED_KERNEL_MAX_BRIEF_TOKENS}); a ${kernelBudget}-token kernel covers a negligible fraction of the pooled corpus`,
+    };
+  }
+
+  const perQuestion = [];
+  const latencySamples = [];
+  for (const question of dataset.questions) {
+    const evaluated = evaluateQuestionOnService({
+      question,
+      k,
+      service,
+      dataset,
+      clock,
+      briefInfo: briefEstimate,
+      kernelInfo,
+      kernelBudget,
+      mode: MODE_POOLED,
+    });
+    latencySamples.push(evaluated.latencyMs);
+    perQuestion.push(evaluated.record);
+  }
+
+  if (kernelInfo.available) {
+    const hasEvidenceSignal = perQuestion.some((question) => {
+      const baseline = question.baselines.memoryKernel;
+      return (
+        Number(baseline.evidenceCoverage) > 0 ||
+        Number(baseline.evidenceHit) > 0
+      );
+    });
+    if (!hasEvidenceSignal) {
+      const reason =
+        "computed pooled memory kernel contained no evidence hits for any question (no evidence signal with the pooled haystack); reported as N/A";
+      for (const question of perQuestion) {
+        question.baselines.memoryKernel = {
+          tokens: null,
+          bytes: null,
+          budgetTokens: kernelBudget,
+          available: false,
+          evidenceCoverage: null,
+          evidenceHit: null,
+          reason,
+        };
+      }
+      kernelInfo = { ...kernelInfo, available: false, reason };
+    }
+  }
+
+  const results = buildResults({
+    dataset,
+    mode: MODE_POOLED,
+    k,
+    modelName,
+    perQuestion,
+    briefWhole: briefEstimate,
+    kernelWhole: kernelInfo,
+    kernelBudget,
+  });
+
+  return {
+    results,
+    timing: { query: buildQueryTiming(perQuestion, latencySamples) },
+  };
+}
+
+function questionProjectFolder(index) {
+  return `q-${String(index + 1).padStart(4, "0")}`;
+}
+
+export function questionProjectUid(dataset, question, index) {
+  const hash = crypto.createHash("sha256");
+  hash.update(`${dataset?.sha256 ?? dataset?.name ?? "dataset"}\0${index}\0${question.id}`);
+  return `bench-q-${hash.digest("hex").slice(0, 20)}`;
+}
+
+function isInsidePath(child, parent) {
+  if (!child || !parent) return false;
+  const relative = path.relative(path.resolve(parent), path.resolve(child));
+  return Boolean(relative) && !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
+function prepareQuestionProject({ api, dataset, question, index, projectBase }) {
+  const folder = questionProjectFolder(index);
+  const projectRoot = path.join(projectBase, "questions", folder);
+  fs.mkdirSync(projectRoot, { recursive: true });
+  const uid = questionProjectUid(dataset, question, index);
+  if (typeof api.writeProjectMarker === "function") {
+    api.writeProjectMarker(projectRoot, {
+      uid,
+      name: `longmemeval-${folder}`,
+    });
+  }
+  return { folder, projectRoot, uid };
+}
+
+function removeQuestionProject({
+  api,
+  env,
+  projectBase,
+  projectRoot,
+  storageDir,
+  uid,
+  keepProject,
+}) {
+  if (keepProject) return;
+  const projectsRoot = path.join(env.MUNINN_HOME ?? "", "projects");
+  if (storageDir && isInsidePath(storageDir, projectsRoot)) {
+    fs.rmSync(storageDir, { recursive: true, force: true });
+  }
+  if (uid && typeof api?.forgetRegistryEntry === "function") {
+    try {
+      api.forgetRegistryEntry(uid, env);
+    } catch {
+      // Best-effort registry cleanup; the project storage is already gone.
+    }
+  }
+  if (projectRoot && isInsidePath(projectRoot, projectBase)) {
+    fs.rmSync(projectRoot, { recursive: true, force: true });
+  }
+}
+
+function runPerQuestionDataset({
+  dataset,
+  api,
+  env,
+  projectBase,
+  keepProject = false,
+  evaluate = true,
+  k = DEFAULT_K,
+  kernelBudget = DEFAULT_KERNEL_BUDGET,
+  modelName = RANKING_MODEL_ID,
+  clock = () => performance.now(),
+}) {
+  if (!api || typeof api.MemoryService !== "function") {
+    throw new Error(
+      "Muninn public API (MemoryService) is unavailable; run `npm run build` before running the harness"
+    );
+  }
+  if (!projectBase) {
+    throw new Error("projectBase is required for the per-question protocol");
+  }
+
+  const perQuestion = [];
+  const latencySamples = [];
+  const ingestRows = [];
+  let totalIngestDuration = 0;
+  let totalSaveDuration = 0;
+  let totalSessions = 0;
+  let totalIngested = 0;
+  let totalUpdated = 0;
+  let totalSkipped = 0;
+
+  for (let index = 0; index < dataset.questions.length; index += 1) {
+    const question = dataset.questions[index];
+    const project = prepareQuestionProject({
+      api,
+      dataset,
+      question,
+      index,
+      projectBase,
+    });
+    let service = null;
+    let storageDir = null;
+    let uid = project.uid;
+    try {
+      const ingestStarted = clock();
+      service = createIsolatedService(api, env, project.projectRoot);
+      const dbName = typeof service.db?.name === "string" ? service.db.name : null;
+      storageDir =
+        dbName && dbName !== ":memory:" ? path.dirname(dbName) : null;
+      uid = service.projectUid ?? project.uid;
+
+      const sessions = [];
+      for (const sessionId of question.haystackSessionIds) {
+        const session = dataset.sessionsById.get(sessionId);
+        if (session) sessions.push(session);
+      }
+      const ingestion = ingestDataset(
+        { ...dataset, sessions },
+        service
+      );
+      const ingestDuration = clock() - ingestStarted;
+      totalIngestDuration += ingestDuration;
+      totalSaveDuration += ingestion.durationMs;
+      totalSessions += sessions.length;
+      totalIngested += ingestion.ingested;
+      totalUpdated += ingestion.updated;
+      totalSkipped += ingestion.skipped;
+      ingestRows.push({
+        questionId: question.id,
+        project: path.join("questions", project.folder),
+        sessions: sessions.length,
+        ingested: ingestion.ingested,
+        updated: ingestion.updated,
+        skipped: ingestion.skipped,
+        durationMs: roundNumber(ingestDuration, 3),
+        saveDurationMs: roundNumber(ingestion.durationMs, 3),
+      });
+
+      if (evaluate) {
+        const briefInfo = estimateFullBriefTokens(service);
+        const kernel = service.getKernel({ budget: kernelBudget });
+        const kernelMarkdown = kernel?.markdown ?? "";
+        const kernelInfo = {
+          available: true,
+          tokens: estimateTokens(kernelMarkdown),
+          bytes: Buffer.byteLength(kernelMarkdown, "utf8"),
+          markdown: kernelMarkdown,
+          reason: null,
+        };
+        const evaluated = evaluateQuestionOnService({
+          question,
+          k,
+          service,
+          dataset,
+          clock,
+          briefInfo,
+          kernelInfo,
+          kernelBudget,
+          mode: MODE_PER_QUESTION,
+        });
+        latencySamples.push(evaluated.latencyMs);
+        perQuestion.push(evaluated.record);
+      }
+    } finally {
+      if (service && typeof service.close === "function") {
+        try {
+          service.close(true);
+        } catch {
+          // already closed
+        }
+      }
+      removeQuestionProject({
+        api,
+        env,
+        projectBase,
+        projectRoot: project.projectRoot,
+        storageDir,
+        uid,
+        keepProject,
+      });
+    }
+  }
+
+  const ingestDurations = ingestRows.map((row) => row.durationMs);
+  const ingestAggregate = {
+    mode: MODE_PER_QUESTION,
+    questions: dataset.questions.length,
+    sessions: totalSessions,
+    ingested: totalIngested,
+    updated: totalUpdated,
+    skipped: totalSkipped,
+    durationMs: roundNumber(totalIngestDuration, 3),
+    saveDurationMs: roundNumber(totalSaveDuration, 3),
+    p50Ms: roundNumber(nearestRankPercentile(ingestDurations, 0.5), 3),
+    p95Ms: roundNumber(nearestRankPercentile(ingestDurations, 0.95), 3),
+    meanMs: roundNumber(mean(ingestDurations), 3),
+    perQuestion: ingestRows,
   };
 
-  return { results, timing, brief, kernel };
+  if (!evaluate) {
+    return { ingest: ingestAggregate };
+  }
+
+  const results = buildResults({
+    dataset,
+    mode: MODE_PER_QUESTION,
+    k,
+    modelName,
+    perQuestion,
+    briefWhole: null,
+    kernelWhole: { available: true, reason: null },
+    kernelBudget,
+  });
+
+  return {
+    results,
+    timing: {
+      query: buildQueryTiming(perQuestion, latencySamples),
+      ingest: ingestAggregate,
+    },
+    ingest: ingestAggregate,
+  };
+}
+
+export function evaluatePerQuestionDataset(options) {
+  const run = runPerQuestionDataset({ ...options, evaluate: true });
+  return { results: run.results, timing: run.timing };
+}
+
+export function ingestPerQuestionDataset(options) {
+  const run = runPerQuestionDataset({ ...options, evaluate: false });
+  return run.ingest;
+}
+
+export function evaluateDataset(options) {
+  const mode = options.mode ?? DEFAULT_MODE;
+  if (mode === MODE_POOLED) return evaluatePooledDataset(options);
+  if (mode === MODE_PER_QUESTION) return evaluatePerQuestionDataset(options);
+  throw new HarnessUsageError(
+    `unknown protocol mode ${JSON.stringify(mode)} (expected ${MODE_PER_QUESTION} or ${MODE_POOLED})`
+  );
 }
 
 function formatMetric(value, digits = 3) {
@@ -754,11 +1383,31 @@ function formatMetric(value, digits = 3) {
   return Number(value).toFixed(digits);
 }
 
+function formatBaselineMetric(value, digits = 3) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+    return "N/A";
+  }
+  return Number(value).toFixed(digits);
+}
+
 function formatInteger(value) {
   if (value === null || value === undefined || !Number.isFinite(Number(value))) {
     return "—";
   }
   return String(Math.round(Number(value)));
+}
+
+function formatBaselineInteger(value) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+    return "N/A";
+  }
+  return String(Math.round(Number(value)));
+}
+
+function formatTokenBaseline(tokens) {
+  if (!tokens) return "N/A";
+  if (tokens.value !== undefined) return formatBaselineInteger(tokens.value);
+  return formatBaselineInteger(tokens.mean);
 }
 
 function escapeCell(value) {
@@ -777,6 +1426,7 @@ function truncateCell(value, maxChars = 80) {
 export function renderResultsMarkdown(results, timing) {
   const lines = [];
   const k = results.k;
+  const mode = results.mode ?? MODE_PER_QUESTION;
   const aggregate = results.aggregate;
   const latencyByQuestion = new Map(
     (timing?.query?.perQuestion ?? []).map((entry) => [
@@ -787,6 +1437,9 @@ export function renderResultsMarkdown(results, timing) {
 
   lines.push("# Muninn memory retrieval benchmark", "");
   lines.push(
+    `- **Protocol**: ${mode === MODE_POOLED ? "`pooled` (`--pooled`, shared project with all unique haystack sessions)" : "`per-question` (default, each question's haystack isolated in its own project under a shared scratch HOME)"}`
+  );
+  lines.push(
     `- **Dataset**: \`${results.dataset.name}\`${
       results.dataset.sha256
         ? ` (sha256 \`${results.dataset.sha256.slice(0, 12)}…\`)`
@@ -794,18 +1447,34 @@ export function renderResultsMarkdown(results, timing) {
     }`
   );
   lines.push(`- **Questions**: ${results.dataset.questionCount}`);
-  lines.push(`- **Haystack sessions ingested**: ${results.dataset.sessionCount}`);
+  lines.push(`- **Haystack sessions (unique)**: ${results.dataset.sessionCount}`);
+  if (mode === MODE_PER_QUESTION && results.dataset.perQuestionSessionCount !== undefined) {
+    lines.push(
+      `- **Per-question haystack sessions ingested**: ${results.dataset.perQuestionSessionCount}`
+    );
+  }
   lines.push(`- **Top-k**: ${k}`);
   lines.push(
     `- **Ranking model**: \`${results.rankingModel}\` — ${results.ranking.description}`
   );
   lines.push(
-    `- **Kernel budget baseline**: ${results.aggregate.baselines.memoryKernel.budgetTokens} tokens`
+    `- **Kernel budget baseline**: ${results.aggregate.baselines.memoryKernel.budgetTokens} tokens${
+      results.aggregate.baselines.memoryKernel.available === false ? " (N/A)" : ""
+    }`
   );
   if (timing?.ingest) {
     lines.push(
-      `- **Ingest**: ${timing.ingest.ingested} created, ${timing.ingest.updated} updated, ${timing.ingest.skipped} skipped in ${formatMetric(timing.ingest.durationMs, 3)} ms`
+      `- **Ingest**: ${timing.ingest.ingested} created, ${timing.ingest.updated} updated, ${timing.ingest.skipped} skipped${
+        timing.ingest.questions !== undefined
+          ? ` across ${timing.ingest.questions} isolated project(s)`
+          : ""
+      } in ${formatMetric(timing.ingest.durationMs, 3)} ms`
     );
+    if (timing.ingest.questions !== undefined) {
+      lines.push(
+        `- **Per-question ingest latency**: p50 ${formatMetric(timing.ingest.p50Ms, 3)} ms, p95 ${formatMetric(timing.ingest.p95Ms, 3)} ms`
+      );
+    }
   }
   lines.push(
     "- **Determinism**: `results.json` contains no timestamps or wall-clock fields; measured latencies and ingest time live in `timings.json`."
@@ -828,14 +1497,20 @@ export function renderResultsMarkdown(results, timing) {
     "- **Latency p50/p95**: nearest-rank percentiles of `MemoryService.search()` call time over the questions."
   );
   lines.push(
-    `- **Baseline — full haystack dump**: each question's complete haystack serialized as role/content transcripts; tokens = \`ceil(UTF-8 bytes / 4)\`; coverage = fraction of \`answer_session_ids\` present in that haystack.`
+    "- **Baseline — full haystack dump**: each question's complete haystack serialized as role/content transcripts; tokens = `ceil(UTF-8 bytes / 4)` accumulated incrementally without joining; evidence coverage is 1.0 by construction and reported as N/A."
   );
   lines.push(
-    "- **Baseline — `memory brief` full**: complete project brief (`budgetChars: \"all\"`, detail full), identical full-memory context for every question; coverage approximates evidence via `longmemeval.<id>` topic keys in the brief text."
+    "- **Baseline — `memory brief` full**: complete project brief (`budgetChars: \"all\"`, detail full); tokens = `ceil(UTF-8 bytes / 4)` estimated by streaming observation rows without materializing the full brief; evidence coverage is 1.0 by construction and reported as N/A."
   );
-  lines.push(
-    `- **Baseline — \`memory kernel\` (budget ${results.aggregate.baselines.memoryKernel.budgetTokens})**: budgeted kernel Markdown, identical full-memory context for every question; coverage approximates evidence via topic keys in the kernel text.`
-  );
+  if (mode === MODE_POOLED) {
+    lines.push(
+      `- **Baseline — \`memory kernel\` (budget ${results.aggregate.baselines.memoryKernel.budgetTokens})**: budgeted kernel Markdown over the pooled corpus; N/A when the corpus is too large for a budget-bounded kernel to carry evidence or the computed kernel has no evidence hits.`
+    );
+  } else {
+    lines.push(
+      `- **Baseline — \`memory kernel\` (budget ${results.aggregate.baselines.memoryKernel.budgetTokens})**: budgeted kernel Markdown evaluated independently on each question's isolated project; coverage approximates evidence via \`longmemeval.<id>\` topic keys in the kernel text.`
+    );
+  }
 
   lines.push("", "## Aggregate metrics", "");
   lines.push("| Metric | Value |", "|---|---:|");
@@ -875,13 +1550,24 @@ export function renderResultsMarkdown(results, timing) {
     "|---|---:|---:|---:|"
   );
   lines.push(
-    `| Full haystack dump (per question, mean) | ${formatInteger(aggregate.baselines.fullHaystackDump.tokens.mean)} | ${formatMetric(aggregate.baselines.fullHaystackDump.evidenceCoverageMean)} | ${formatMetric(aggregate.baselines.fullHaystackDump.evidenceHitRate)} |`
+    `| Full haystack dump (per question, mean) | ${formatBaselineInteger(aggregate.baselines.fullHaystackDump.tokens.mean)} | ${formatBaselineMetric(aggregate.baselines.fullHaystackDump.evidenceCoverageMean)} | ${formatBaselineMetric(aggregate.baselines.fullHaystackDump.evidenceHitRate)} |`
   );
   lines.push(
-    `| \`memory brief\` full (whole project) | ${formatInteger(aggregate.baselines.memoryBriefFull.tokens.value)} | ${formatMetric(aggregate.baselines.memoryBriefFull.evidenceCoverageMean)} | ${formatMetric(aggregate.baselines.memoryBriefFull.evidenceHitRate)} |`
+    `| \`memory brief\` full (${mode === MODE_POOLED ? "whole pooled project" : "per-question project, mean"}) | ${formatTokenBaseline(aggregate.baselines.memoryBriefFull.tokens)} | ${formatBaselineMetric(aggregate.baselines.memoryBriefFull.evidenceCoverageMean)} | ${formatBaselineMetric(aggregate.baselines.memoryBriefFull.evidenceHitRate)} |`
   );
   lines.push(
-    `| \`memory kernel\` budget ${aggregate.baselines.memoryKernel.budgetTokens} | ${formatInteger(aggregate.baselines.memoryKernel.tokens.value)} | ${formatMetric(aggregate.baselines.memoryKernel.evidenceCoverageMean)} | ${formatMetric(aggregate.baselines.memoryKernel.evidenceHitRate)} |`
+    `| \`memory kernel\` budget ${aggregate.baselines.memoryKernel.budgetTokens} | ${formatTokenBaseline(aggregate.baselines.memoryKernel.tokens)} | ${formatBaselineMetric(aggregate.baselines.memoryKernel.evidenceCoverageMean)} | ${formatBaselineMetric(aggregate.baselines.memoryKernel.evidenceHitRate)} |`
+  );
+
+  if (aggregate.baselines.memoryKernel.available === false) {
+    lines.push(
+      "",
+      `_Memory kernel baseline is N/A: ${aggregate.baselines.memoryKernel.reason ?? "no evidence signal"}._`
+    );
+  }
+  lines.push(
+    "",
+    "_Coverage for the full haystack dump and full memory brief is N/A: both include every answer session by construction. Full-brief and haystack token counts are accumulated incrementally/streamed without joining the corpus text._"
   );
 
   lines.push("", `## Per-question retrieval (k=${k})`, "");
@@ -903,15 +1589,25 @@ export function renderResultsMarkdown(results, timing) {
 
   lines.push("", "## Per-question context baselines", "");
   lines.push(
-    `| Question ID | Full haystack tokens | Dump coverage | \`memory brief\` full tokens | Brief coverage | \`memory kernel\` tokens (budget ${results.aggregate.baselines.memoryKernel.budgetTokens}) | Kernel coverage |`,
-    "|---|---:|---:|---:|---:|---:|---:|"
+    `| Question ID | Full haystack tokens | \`memory brief\` full tokens | \`memory kernel\` tokens (budget ${results.aggregate.baselines.memoryKernel.budgetTokens}) | Kernel coverage |`,
+    "|---|---:|---:|---:|---:|"
   );
   for (const question of results.perQuestion) {
     lines.push(
-      `| ${escapeCell(question.questionId)} | ${formatInteger(question.baselines.fullHaystackDump.tokens)} | ${formatMetric(question.baselines.fullHaystackDump.evidenceCoverage)} | ${formatInteger(question.baselines.memoryBriefFull.tokens)} | ${formatMetric(question.baselines.memoryBriefFull.evidenceCoverage)} | ${formatInteger(question.baselines.memoryKernel.tokens)} | ${formatMetric(question.baselines.memoryKernel.evidenceCoverage)} |`
+      `| ${escapeCell(question.questionId)} | ${formatBaselineInteger(question.baselines.fullHaystackDump.tokens)} | ${formatBaselineInteger(question.baselines.memoryBriefFull.tokens)} | ${formatBaselineInteger(question.baselines.memoryKernel.tokens)} | ${formatBaselineMetric(question.baselines.memoryKernel.evidenceCoverage)} |`
     );
   }
-  lines.push("", "_Full-token counts for `memory brief` and `memory kernel` describe the same whole-project context for every question; coverage varies by question._");
+  if (mode === MODE_POOLED) {
+    lines.push(
+      "",
+      "_In pooled mode, the `memory brief` and (when available) `memory kernel` tokens describe the same shared project for every question; haystack tokens still describe each question's own haystack._"
+    );
+  } else {
+    lines.push(
+      "",
+      "_In per-question mode, `memory brief` and `memory kernel` tokens describe each question's isolated project (its haystack only), and kernel coverage varies by question._"
+    );
+  }
 
   return lines.join("\n");
 }
@@ -942,6 +1638,8 @@ export function parseCliArgs(argv) {
     model: RANKING_MODEL_ID,
     json: false,
     help: false,
+    mode: DEFAULT_MODE,
+    keepProject: false,
   };
   const valueOptions = {
     "--dataset": "dataset",
@@ -968,6 +1666,27 @@ export function parseCliArgs(argv) {
     }
     if (arg === "--json") {
       options.json = true;
+      continue;
+    }
+    if (arg === "--pooled") {
+      if (inlineValue !== undefined) {
+        throw new HarnessUsageError("--pooled does not take a value");
+      }
+      options.mode = MODE_POOLED;
+      continue;
+    }
+    if (arg === "--per-question") {
+      if (inlineValue !== undefined) {
+        throw new HarnessUsageError("--per-question does not take a value");
+      }
+      options.mode = MODE_PER_QUESTION;
+      continue;
+    }
+    if (arg === "--keep-project") {
+      if (inlineValue !== undefined) {
+        throw new HarnessUsageError("--keep-project does not take a value");
+      }
+      options.keepProject = true;
       continue;
     }
     if (Object.prototype.hasOwnProperty.call(valueOptions, arg)) {
@@ -1040,6 +1759,7 @@ function buildIngestSummary(dataset, paths, databasePath, ingestion, durationMs)
   return {
     schema: RESULTS_SCHEMA,
     command: "ingest",
+    mode: MODE_POOLED,
     dataset: {
       name: dataset.name,
       sha256: dataset.sha256 ?? null,
@@ -1060,6 +1780,36 @@ function buildIngestSummary(dataset, paths, databasePath, ingestion, durationMs)
   };
 }
 
+function buildPerQuestionIngestSummary(dataset, paths, ingest, keepProject) {
+  return {
+    schema: RESULTS_SCHEMA,
+    command: "ingest",
+    mode: MODE_PER_QUESTION,
+    dataset: {
+      name: dataset.name,
+      sha256: dataset.sha256 ?? null,
+      questionCount: dataset.questions.length,
+      sessionCount: dataset.sessions.length,
+      perQuestionSessionCount: ingest.sessions,
+    },
+    datasetWarnings: dataset.warnings,
+    home: paths.home,
+    projectBase: paths.project,
+    questionsDir: path.join(paths.project, "questions"),
+    keepProject,
+    questions: ingest.questions,
+    sessions: ingest.sessions,
+    ingested: ingest.ingested,
+    updated: ingest.updated,
+    skipped: ingest.skipped,
+    durationMs: ingest.durationMs,
+    saveDurationMs: ingest.saveDurationMs,
+    p50Ms: ingest.p50Ms,
+    p95Ms: ingest.p95Ms,
+    perQuestion: ingest.perQuestion,
+  };
+}
+
 function runIngestCommand(options, api) {
   const dataset = loadDataset(options.dataset);
   const paths = resolveIsolatedPaths({
@@ -1067,24 +1817,61 @@ function runIngestCommand(options, api) {
     home: options.home,
     project: options.project,
   });
+  if (options.mode === MODE_POOLED) {
+    const started = performance.now();
+    const env = prepareIsolatedEnv(paths);
+    const service = createIsolatedService(api, env, paths.project);
+    let ingestion;
+    let databasePath = null;
+    try {
+      databasePath =
+        typeof service.db?.name === "string" ? service.db.name : null;
+      ingestion = ingestDataset(dataset, service);
+    } finally {
+      if (typeof service.close === "function") service.close();
+    }
+    const summary = buildIngestSummary(
+      dataset,
+      paths,
+      databasePath,
+      ingestion,
+      performance.now() - started
+    );
+    if (options.out) {
+      fs.mkdirSync(options.out, { recursive: true });
+      writeJsonFile(path.join(options.out, "ingest.json"), summary);
+    }
+    if (options.json) {
+      console.log(JSON.stringify(summary, null, 2));
+    } else {
+      console.log(
+        `Ingested ${ingestion.ingested} session(s) (updated ${ingestion.updated}, skipped ${ingestion.skipped}) in ${formatMetric(summary.durationMs, 3)} ms (pooled)`
+      );
+      console.log(`Home:    ${paths.home}`);
+      console.log(`Project: ${paths.project}`);
+      if (options.out)
+        console.log(`Output:  ${path.resolve(options.out)}/ingest.json`);
+    }
+    return 0;
+  }
+
   const started = performance.now();
   const env = prepareIsolatedEnv(paths);
-  const service = createIsolatedService(api, env, paths.project);
-  let ingestion;
-  let databasePath = null;
-  try {
-    databasePath = typeof service.db?.name === "string" ? service.db.name : null;
-    ingestion = ingestDataset(dataset, service);
-  } finally {
-    if (typeof service.close === "function") service.close();
-  }
-  const summary = buildIngestSummary(
+  const ingest = ingestPerQuestionDataset({
+    dataset,
+    api,
+    env,
+    projectBase: paths.project,
+    keepProject: options.keepProject,
+  });
+  const totalDurationMs = performance.now() - started;
+  const summary = buildPerQuestionIngestSummary(
     dataset,
     paths,
-    databasePath,
-    ingestion,
-    performance.now() - started
+    ingest,
+    options.keepProject
   );
+  summary.totalDurationMs = roundNumber(totalDurationMs, 3);
   if (options.out) {
     fs.mkdirSync(options.out, { recursive: true });
     writeJsonFile(path.join(options.out, "ingest.json"), summary);
@@ -1093,18 +1880,20 @@ function runIngestCommand(options, api) {
     console.log(JSON.stringify(summary, null, 2));
   } else {
     console.log(
-      `Ingested ${ingestion.ingested} session(s) (updated ${ingestion.updated}, skipped ${ingestion.skipped}) in ${formatMetric(summary.durationMs, 3)} ms`
+      `Ingested ${ingest.ingested} session(s) across ${ingest.questions} isolated question project(s) (updated ${ingest.updated}, skipped ${ingest.skipped}) in ${formatMetric(totalDurationMs, 3)} ms${options.keepProject ? " (kept)" : ""}`
     );
-    console.log(`Home:    ${paths.home}`);
-    console.log(`Project: ${paths.project}`);
-    if (options.out) console.log(`Output:  ${path.resolve(options.out)}/ingest.json`);
+    console.log(`Home:     ${paths.home}`);
+    console.log(`Projects: ${path.join(paths.project, "questions")}`);
+    if (options.out)
+      console.log(`Output:   ${path.resolve(options.out)}/ingest.json`);
   }
   return 0;
 }
 
-function buildTimingPayload(dataset, k, timing, ingestion) {
+function buildTimingPayload(dataset, k, timing, ingestion, mode = MODE_POOLED) {
   return {
     schema: RESULTS_SCHEMA,
+    mode,
     dataset: {
       name: dataset.name,
       sha256: dataset.sha256 ?? null,
@@ -1113,6 +1902,7 @@ function buildTimingPayload(dataset, k, timing, ingestion) {
     ...(ingestion
       ? {
           ingest: {
+            mode,
             sessions: dataset.sessions.length,
             ingested: ingestion.ingested,
             updated: ingestion.updated,
@@ -1126,6 +1916,23 @@ function buildTimingPayload(dataset, k, timing, ingestion) {
   };
 }
 
+function buildPerQuestionTiming(dataset, k, timing, totalDurationMs) {
+  return {
+    schema: RESULTS_SCHEMA,
+    mode: MODE_PER_QUESTION,
+    dataset: {
+      name: dataset.name,
+      sha256: dataset.sha256 ?? null,
+    },
+    k,
+    ...(totalDurationMs !== undefined
+      ? { totalDurationMs: roundNumber(totalDurationMs, 3) }
+      : {}),
+    ingest: timing.ingest,
+    query: timing.query,
+  };
+}
+
 function runEvalCommand(options, api) {
   const dataset = loadDataset(options.dataset);
   const paths = resolveIsolatedPaths({
@@ -1133,28 +1940,76 @@ function runEvalCommand(options, api) {
     home: options.home,
     project: options.project,
   });
-  const env = prepareIsolatedEnv(paths);
-  const service = createIsolatedService(api, env, paths.project);
-  try {
-    const evaluated = evaluateDataset({
-      dataset,
-      service,
-      k: options.k,
-      kernelBudget: options.kernelBudget,
-      modelName: options.model,
-    });
-    const timing = buildTimingPayload(dataset, options.k, evaluated.timing, null);
-    const markdown = renderResultsMarkdown(evaluated.results, timing);
-    writeEvalOutputs(options.out, evaluated.results, timing, markdown, null);
-    if (options.json) {
-      console.log(JSON.stringify(evaluated.results, null, 2));
-    } else {
-      console.log(markdown);
+  if (options.mode === MODE_POOLED) {
+    const env = prepareIsolatedEnv(paths);
+    const service = createIsolatedService(api, env, paths.project);
+    try {
+      const evaluated = evaluatePooledDataset({
+        dataset,
+        service,
+        k: options.k,
+        kernelBudget: options.kernelBudget,
+        modelName: options.model,
+      });
+      const timing = buildTimingPayload(
+        dataset,
+        options.k,
+        evaluated.timing,
+        null,
+        MODE_POOLED
+      );
+      const markdown = renderResultsMarkdown(evaluated.results, timing);
+      writeEvalOutputs(options.out, evaluated.results, timing, markdown, null);
+      if (options.json) {
+        console.log(JSON.stringify(evaluated.results, null, 2));
+      } else {
+        console.log(markdown);
+      }
+      return 0;
+    } finally {
+      if (typeof service.close === "function") service.close();
     }
-    return 0;
-  } finally {
-    if (typeof service.close === "function") service.close();
   }
+
+  const env = prepareIsolatedEnv(paths);
+  const started = performance.now();
+  const evaluated = evaluatePerQuestionDataset({
+    dataset,
+    api,
+    env,
+    projectBase: paths.project,
+    keepProject: options.keepProject,
+    k: options.k,
+    kernelBudget: options.kernelBudget,
+    modelName: options.model,
+  });
+  const timing = buildPerQuestionTiming(
+    dataset,
+    options.k,
+    evaluated.timing,
+    performance.now() - started
+  );
+  const markdown = renderResultsMarkdown(evaluated.results, timing);
+  const ingestSummary = buildPerQuestionIngestSummary(
+    dataset,
+    paths,
+    evaluated.timing.ingest,
+    options.keepProject
+  );
+  ingestSummary.totalDurationMs = timing.totalDurationMs;
+  writeEvalOutputs(
+    options.out,
+    evaluated.results,
+    timing,
+    markdown,
+    ingestSummary
+  );
+  if (options.json) {
+    console.log(JSON.stringify(evaluated.results, null, 2));
+  } else {
+    console.log(markdown);
+  }
+  return 0;
 }
 
 function runAllCommand(options, api) {
@@ -1164,52 +2019,102 @@ function runAllCommand(options, api) {
     home: options.home,
     project: options.project,
   });
-  const env = prepareIsolatedEnv(paths);
-  const ingestStarted = performance.now();
-  const service = createIsolatedService(api, env, paths.project);
-  let ingestion;
-  let evaluated;
-  let databasePath = null;
-  try {
-    databasePath = typeof service.db?.name === "string" ? service.db.name : null;
-    ingestion = ingestDataset(dataset, service);
-    const ingestDurationMs = performance.now() - ingestStarted;
-    evaluated = evaluateDataset({
-      dataset,
-      service,
-      k: options.k,
-      kernelBudget: options.kernelBudget,
-      modelName: options.model,
-    });
-    const timing = buildTimingPayload(dataset, options.k, evaluated.timing, {
-      ...ingestion,
-      durationMs: ingestDurationMs,
-      saveDurationMs: ingestion.durationMs,
-    });
-    const markdown = renderResultsMarkdown(evaluated.results, timing);
-    const ingestSummary = buildIngestSummary(
-      dataset,
-      paths,
-      databasePath,
-      ingestion,
-      ingestDurationMs
-    );
-    writeEvalOutputs(
-      options.out,
-      evaluated.results,
-      timing,
-      markdown,
-      ingestSummary
-    );
-    if (options.json) {
-      console.log(JSON.stringify(evaluated.results, null, 2));
-    } else {
-      console.log(markdown);
+  if (options.mode === MODE_POOLED) {
+    const env = prepareIsolatedEnv(paths);
+    const ingestStarted = performance.now();
+    const service = createIsolatedService(api, env, paths.project);
+    let ingestion;
+    let evaluated;
+    let databasePath = null;
+    try {
+      databasePath =
+        typeof service.db?.name === "string" ? service.db.name : null;
+      ingestion = ingestDataset(dataset, service);
+      const ingestDurationMs = performance.now() - ingestStarted;
+      evaluated = evaluatePooledDataset({
+        dataset,
+        service,
+        k: options.k,
+        kernelBudget: options.kernelBudget,
+        modelName: options.model,
+      });
+      const timing = buildTimingPayload(
+        dataset,
+        options.k,
+        evaluated.timing,
+        {
+          ...ingestion,
+          durationMs: ingestDurationMs,
+          saveDurationMs: ingestion.durationMs,
+        },
+        MODE_POOLED
+      );
+      const markdown = renderResultsMarkdown(evaluated.results, timing);
+      const ingestSummary = buildIngestSummary(
+        dataset,
+        paths,
+        databasePath,
+        ingestion,
+        ingestDurationMs
+      );
+      writeEvalOutputs(
+        options.out,
+        evaluated.results,
+        timing,
+        markdown,
+        ingestSummary
+      );
+      if (options.json) {
+        console.log(JSON.stringify(evaluated.results, null, 2));
+      } else {
+        console.log(markdown);
+      }
+      return 0;
+    } finally {
+      if (typeof service.close === "function") service.close();
     }
-    return 0;
-  } finally {
-    if (typeof service.close === "function") service.close();
   }
+
+  const env = prepareIsolatedEnv(paths);
+  const started = performance.now();
+  const evaluated = evaluatePerQuestionDataset({
+    dataset,
+    api,
+    env,
+    projectBase: paths.project,
+    keepProject: options.keepProject,
+    k: options.k,
+    kernelBudget: options.kernelBudget,
+    modelName: options.model,
+  });
+  const totalDurationMs = performance.now() - started;
+  const timing = buildPerQuestionTiming(
+    dataset,
+    options.k,
+    evaluated.timing,
+    totalDurationMs
+  );
+  const markdown = renderResultsMarkdown(evaluated.results, timing);
+  const ingestSummary = buildPerQuestionIngestSummary(
+    dataset,
+    paths,
+    evaluated.timing.ingest,
+    options.keepProject
+  );
+  ingestSummary.totalDurationMs = roundNumber(totalDurationMs, 3);
+  writeEvalOutputs(
+    options.out,
+    evaluated.results,
+    timing,
+    markdown,
+    ingestSummary
+  );
+  if (options.json) {
+    console.log(JSON.stringify(evaluated.results, null, 2));
+  } else {
+    console.log(markdown);
+  }
+  return 0;
 }
 
 export function runCli(argv, api) {

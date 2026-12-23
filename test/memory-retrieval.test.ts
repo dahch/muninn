@@ -106,19 +106,32 @@ describe("memory retrieval benchmark harness", () => {
     expect(second.skipped).toBe(5);
   });
 
-  it("evaluates recall@k, MRR, precision, injected tokens and baselines offline", () => {
+  it("evaluates pooled mode with honest N/A baselines and streamed brief tokens", () => {
     const { service } = makeService();
     const dataset = retrieval.loadDataset(FIXTURE);
     retrieval.ingestDataset(dataset, service);
 
-    const { results, timing } = retrieval.evaluateDataset({
+    const fullBrief = service.getSessionBrief({
+      budgetChars: "all",
+      detail: "full",
+    });
+    const fullBriefTokens = Math.ceil(
+      Buffer.byteLength(fullBrief.markdown, "utf8") / 4
+    );
+    const getBriefSpy = vi.spyOn(service, "getSessionBrief");
+
+    const { results, timing } = retrieval.evaluatePooledDataset({
       dataset,
       service,
       k: 5,
       kernelBudget: 2000,
     });
 
+    expect(results.schema).toBe(retrieval.RESULTS_SCHEMA);
+    expect(results.mode).toBe("pooled");
     expect(results.dataset.name).toBe("mini-longmemeval.json");
+    expect(results.dataset.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(results.dataset.sessionCount).toBe(5);
     expect(results.k).toBe(5);
     expect(results.rankingModel).toBe(retrieval.RANKING_MODEL_ID);
     expect(results.ranking.implementation).toBe("MemoryService.search");
@@ -130,7 +143,36 @@ describe("memory retrieval benchmark harness", () => {
     expect(timing.query.p50Ms).toBeGreaterThanOrEqual(0);
     expect(timing.query.p95Ms).toBeGreaterThanOrEqual(timing.query.p50Ms);
 
+    expect(
+      results.aggregate.baselines.fullHaystackDump.evidenceCoverageMean
+    ).toBeNull();
+    expect(
+      results.aggregate.baselines.fullHaystackDump.evidenceHitRate
+    ).toBeNull();
+    expect(
+      results.aggregate.baselines.memoryBriefFull.evidenceCoverageMean
+    ).toBeNull();
+    expect(
+      results.aggregate.baselines.memoryBriefFull.evidenceHitRate
+    ).toBeNull();
+    expect(
+      results.aggregate.baselines.memoryBriefFull.tokens.value
+    ).toBe(fullBriefTokens);
+    expect(
+      results.aggregate.baselines.memoryKernel.available
+    ).toBe(true);
+    expect(
+      results.aggregate.baselines.memoryKernel.evidenceCoverageMean
+    ).toBe(1);
+    expect(
+      results.aggregate.baselines.memoryKernel.tokens.value
+    ).toBeLessThanOrEqual(2000);
+    // The pooled evaluation streams the brief token estimate and lets the
+    // kernel build the brief at most once internally; never twice.
+    expect(getBriefSpy).toHaveBeenCalledTimes(1);
+
     for (const question of results.perQuestion) {
+      expect(question.protocol).toBe("pooled");
       expect(question.metrics.recallAtK).toBe(1);
       expect(question.metrics.mrr).toBe(1);
       expect(question.metrics.firstEvidenceRank).toBe(1);
@@ -141,26 +183,23 @@ describe("memory retrieval benchmark harness", () => {
         query: question.question,
         limit: 5,
       });
-      const expectedContext = searchResults
-        .map(
-          (result, index) =>
-            `[${index + 1}] ${result.topic_key ?? ""}\n${result.title ?? ""}\n${result.content ?? ""}`
-        )
-        .join("\n\n");
+      const expectedContext = retrieval.formatSearchContext(searchResults);
       expect(question.metrics.injectedTokens).toBe(
         Math.ceil(Buffer.byteLength(expectedContext, "utf8") / 4)
       );
 
-      expect(question.baselines.fullHaystackDump.evidenceCoverage).toBe(1);
       expect(question.baselines.fullHaystackDump.tokens).toBeGreaterThan(0);
-      expect(question.baselines.memoryBriefFull.evidenceCoverage).toBe(1);
-      expect(question.baselines.memoryBriefFull.tokens).toBeGreaterThan(0);
+      expect(question.baselines.fullHaystackDump.evidenceCoverage).toBeNull();
+      expect(question.baselines.fullHaystackDump.evidenceHit).toBeNull();
+      expect(question.baselines.memoryBriefFull.tokens).toBe(fullBriefTokens);
+      expect(question.baselines.memoryBriefFull.evidenceCoverage).toBeNull();
+      expect(question.baselines.memoryBriefFull.evidenceHit).toBeNull();
+      expect(question.baselines.memoryKernel.available).toBe(true);
       expect(question.baselines.memoryKernel.evidenceCoverage).toBe(1);
-      expect(question.baselines.memoryKernel.tokens).toBeGreaterThan(0);
       expect(question.baselines.memoryKernel.tokens).toBeLessThanOrEqual(2000);
     }
 
-    const smallKernel = retrieval.evaluateDataset({
+    const smallKernel = retrieval.evaluatePooledDataset({
       dataset,
       service,
       k: 2,
@@ -170,12 +209,129 @@ describe("memory retrieval benchmark harness", () => {
     expect(
       smallKernel.results.aggregate.baselines.memoryKernel.budgetTokens
     ).toBe(50);
-    expect(
-      smallKernel.results.aggregate.baselines.memoryKernel.tokens.value
-    ).toBeLessThanOrEqual(50);
+    const smallKernelBaseline =
+      smallKernel.results.aggregate.baselines.memoryKernel;
+    if (smallKernelBaseline.available) {
+      expect(smallKernelBaseline.tokens.value).toBeLessThanOrEqual(50);
+    } else {
+      expect(smallKernelBaseline.tokens).toBeNull();
+      expect(smallKernelBaseline.evidenceCoverageMean).toBeNull();
+      expect(smallKernelBaseline.reason).toBeTruthy();
+    }
   });
 
-  it("computes recall@k, MRR, precision@k and percentiles deterministically", () => {
+  it("evaluates per-question mode with isolated haystacks, real dump tokens, per-question kernel and cleanup", () => {
+    const dataset = retrieval.loadDataset(FIXTURE);
+    const home = path.join(tempDir, "perq-home");
+    const projectBase = path.join(tempDir, "perq-projects");
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(projectBase, { recursive: true });
+    const env = { ...process.env, MUNINN_HOME: home };
+    delete env.MUNINN_LEGACY_STORAGE;
+
+    const keptBase = path.join(projectBase, "kept");
+    const { results, timing } = retrieval.evaluatePerQuestionDataset({
+      dataset,
+      api: muninn,
+      env,
+      projectBase: keptBase,
+      k: 5,
+      kernelBudget: 2000,
+      keepProject: true,
+    });
+
+    expect(results.schema).toBe(retrieval.RESULTS_SCHEMA);
+    expect(results.mode).toBe("per-question");
+    expect(results.dataset.perQuestionSessionCount).toBe(13);
+    expect(results.dataset.questionCount).toBe(3);
+    expect(results.aggregate.questions).toBe(3);
+    expect(results.aggregate.recallAtK).toBe(1);
+    expect(results.aggregate.mrr).toBe(1);
+    expect(results.aggregate.precisionAtK).toBeCloseTo(0.2, 6);
+    expect(
+      results.aggregate.baselines.fullHaystackDump.evidenceCoverageMean
+    ).toBeNull();
+    expect(
+      results.aggregate.baselines.memoryBriefFull.evidenceCoverageMean
+    ).toBeNull();
+    expect(results.aggregate.baselines.memoryKernel.available).toBe(true);
+    expect(results.aggregate.baselines.memoryKernel.evidenceCoverageMean).toBe(1);
+    expect(timing.ingest.questions).toBe(3);
+    expect(timing.ingest.sessions).toBe(13);
+    expect(timing.ingest.ingested).toBe(13);
+    expect(timing.ingest.p50Ms).toBeGreaterThanOrEqual(0);
+    expect(timing.ingest.p95Ms).toBeGreaterThanOrEqual(timing.ingest.p50Ms);
+
+    dataset.questions.forEach((question, index) => {
+      const questionResult = results.perQuestion[index];
+      expect(questionResult.questionId).toBe(question.id);
+      expect(questionResult.protocol).toBe("per-question");
+      expect(questionResult.metrics.recallAtK).toBe(1);
+      expect(questionResult.metrics.mrr).toBe(1);
+      expect(questionResult.metrics.precisionAtK).toBeCloseTo(0.2, 6);
+
+      const expectedDump = retrieval.estimateJoinedTokens(
+        question.haystackSessionIds.map(
+          (sessionId) => dataset.sessionsById.get(sessionId)?.text ?? ""
+        )
+      );
+      expect(questionResult.baselines.fullHaystackDump.tokens).toBe(
+        expectedDump.tokens
+      );
+      expect(questionResult.baselines.fullHaystackDump.evidenceCoverage).toBeNull();
+      expect(questionResult.baselines.fullHaystackDump.evidenceHit).toBeNull();
+      expect(questionResult.baselines.memoryBriefFull.tokens).toBeGreaterThan(0);
+      expect(questionResult.baselines.memoryBriefFull.evidenceCoverage).toBeNull();
+      expect(questionResult.baselines.memoryKernel.available).toBe(true);
+      expect(questionResult.baselines.memoryKernel.tokens).toBeLessThanOrEqual(2000);
+      expect(questionResult.baselines.memoryKernel.evidenceCoverage).toBe(1);
+
+      const folder = `q-${String(index + 1).padStart(4, "0")}`;
+      const projectRoot = path.join(keptBase, "questions", folder);
+      expect(fs.existsSync(projectRoot)).toBe(true);
+      const projectService = new MemoryService({ projectRoot, env });
+      services.push(projectService);
+      const rows = projectService.listObservations({
+        category: "note",
+        scope: "project",
+        limit: 50,
+      });
+      const expectedKeys = question.haystackSessionIds
+        .map((sessionId) => `longmemeval.${sessionId}`)
+        .sort();
+      expect(rows.map((row) => row.topic_key).sort()).toEqual(expectedKeys);
+
+      const actualBrief = projectService.getSessionBrief({
+        budgetChars: "all",
+        detail: "full",
+      });
+      expect(
+        Math.ceil(Buffer.byteLength(actualBrief.markdown, "utf8") / 4)
+      ).toBe(questionResult.baselines.memoryBriefFull.tokens);
+    });
+
+    const cleanHome = path.join(tempDir, "perq-clean-home");
+    const cleanBase = path.join(tempDir, "perq-clean-projects");
+    fs.mkdirSync(cleanHome, { recursive: true });
+    fs.mkdirSync(cleanBase, { recursive: true });
+    const cleanEnv = { ...process.env, MUNINN_HOME: cleanHome };
+    delete cleanEnv.MUNINN_LEGACY_STORAGE;
+    retrieval.evaluatePerQuestionDataset({
+      dataset,
+      api: muninn,
+      env: cleanEnv,
+      projectBase: cleanBase,
+      k: 2,
+      kernelBudget: 2000,
+    });
+    expect(fs.readdirSync(path.join(cleanBase, "questions"))).toEqual([]);
+    const cleanProjects = path.join(cleanHome, "projects");
+    expect(
+      fs.existsSync(cleanProjects) ? fs.readdirSync(cleanProjects) : []
+    ).toEqual([]);
+  });
+
+  it("computes recall@k, MRR, precision@k, tokens and percentiles deterministically", () => {
     const hitSecond = retrieval.computeRetrievalMetrics({
       retrievedSessionIds: ["x", "a", "y"],
       answerSessionIds: ["a", "b"],
@@ -203,7 +359,7 @@ describe("memory retrieval benchmark harness", () => {
     expect(retrieval.estimateTokens("é")).toBe(1);
   });
 
-  it("runs the CLI fully offline, writes results and timing separately, and is deterministic", () => {
+  it("runs the CLI fully offline in per-question and pooled modes, writes results/timing separately, and is deterministic", () => {
     const outDir = path.join(tempDir, "out");
     const secondOutDir = path.join(tempDir, "out2");
     const home = path.join(tempDir, "cli-home");
@@ -240,6 +396,7 @@ describe("memory retrieval benchmark harness", () => {
 
     const resultsText = fs.readFileSync(resultsPath, "utf8");
     const results = JSON.parse(resultsText);
+    expect(results.mode).toBe("per-question");
     expect(results.dataset.name).toBe("mini-longmemeval.json");
     expect(results.k).toBe(5);
     expect(results.rankingModel).toBe(retrieval.RANKING_MODEL_ID);
@@ -250,18 +407,34 @@ describe("memory retrieval benchmark harness", () => {
     );
 
     const timings = JSON.parse(fs.readFileSync(timingsPath, "utf8"));
+    expect(timings.mode).toBe("per-question");
     expect(timings.query.count).toBe(3);
     expect(typeof timings.query.p50Ms).toBe("number");
     expect(typeof timings.query.p95Ms).toBe("number");
-    expect(timings.ingest.ingested).toBe(5);
+    expect(timings.ingest.questions).toBe(3);
+    expect(timings.ingest.ingested).toBe(13);
+    expect(typeof timings.ingest.p50Ms).toBe("number");
+    expect(typeof timings.ingest.p95Ms).toBe("number");
+
+    const ingest = JSON.parse(fs.readFileSync(ingestPath, "utf8"));
+    expect(ingest.mode).toBe("per-question");
+    expect(ingest.questions).toBe(3);
+    expect(ingest.ingested).toBe(13);
+    expect(fs.readdirSync(path.join(project, "questions"))).toEqual([]);
+    const projectStorage = path.join(home, "projects");
+    expect(
+      fs.existsSync(projectStorage) ? fs.readdirSync(projectStorage) : []
+    ).toEqual([]);
 
     const markdown = fs.readFileSync(markdownPath, "utf8");
+    expect(markdown).toContain("`per-question`");
     expect(markdown).toContain("## Aggregate metrics");
     expect(markdown).toContain("## Aggregate context baselines");
     expect(markdown).toContain("Recall@5");
     expect(markdown).toContain("Full haystack dump");
     expect(markdown).toContain("`memory brief` full");
     expect(markdown).toContain("`memory kernel`");
+    expect(markdown).toContain("N/A");
     expect(markdown).toContain("mini-color");
 
     const code2 = retrieval.runCli(
@@ -286,6 +459,139 @@ describe("memory retrieval benchmark harness", () => {
     expect(fs.readFileSync(secondOutDir + "/results.json", "utf8")).toBe(
       resultsText
     );
+
+    const pooledOut = path.join(tempDir, "pooled-out");
+    const pooledHome = path.join(tempDir, "pooled-home");
+    const pooledProject = path.join(tempDir, "pooled-project");
+    const pooledCode = retrieval.runCli(
+      [
+        "all",
+        "--dataset",
+        FIXTURE,
+        "--home",
+        pooledHome,
+        "--project",
+        pooledProject,
+        "--out",
+        pooledOut,
+        "--k",
+        "5",
+        "--kernel-budget",
+        "2000",
+        "--pooled",
+      ],
+      muninn
+    );
+    expect(pooledCode).toBe(0);
+    const pooledResultsText = fs.readFileSync(
+      path.join(pooledOut, "results.json"),
+      "utf8"
+    );
+    const pooledResults = JSON.parse(pooledResultsText);
+    expect(pooledResults.mode).toBe("pooled");
+    expect(pooledResults.aggregate.recallAtK).toBe(1);
+    expect(
+      pooledResults.aggregate.baselines.fullHaystackDump.evidenceCoverageMean
+    ).toBeNull();
+    expect(
+      pooledResults.aggregate.baselines.memoryBriefFull.evidenceCoverageMean
+    ).toBeNull();
+    expect(pooledResults.aggregate.baselines.memoryKernel.available).toBe(true);
+    const pooledTimings = JSON.parse(
+      fs.readFileSync(path.join(pooledOut, "timings.json"), "utf8")
+    );
+    expect(pooledTimings.mode).toBe("pooled");
+    expect(pooledTimings.ingest.ingested).toBe(5);
+    expect(
+      JSON.parse(fs.readFileSync(path.join(pooledOut, "ingest.json"), "utf8"))
+        .mode
+    ).toBe("pooled");
+    const pooledMarkdown = fs.readFileSync(
+      path.join(pooledOut, "results.md"),
+      "utf8"
+    );
+    expect(pooledMarkdown).toContain("`pooled`");
+    expect(pooledMarkdown).toContain("N/A");
+
+    const pooledSecondOut = path.join(tempDir, "pooled-out2");
+    const pooledCode2 = retrieval.runCli(
+      [
+        "eval",
+        "--dataset",
+        FIXTURE,
+        "--home",
+        pooledHome,
+        "--project",
+        pooledProject,
+        "--out",
+        pooledSecondOut,
+        "--k",
+        "5",
+        "--kernel-budget",
+        "2000",
+        "--pooled",
+      ],
+      muninn
+    );
+    expect(pooledCode2).toBe(0);
+    expect(
+      fs.readFileSync(pooledSecondOut + "/results.json", "utf8")
+    ).toBe(pooledResultsText);
+  });
+
+  it("supports --keep-project and parses protocol flags", () => {
+    const parsedDefault = retrieval.parseCliArgs([
+      "all",
+      "--dataset",
+      FIXTURE,
+      "--out",
+      tempDir,
+    ]);
+    expect(parsedDefault.mode).toBe("per-question");
+    expect(parsedDefault.keepProject).toBe(false);
+    const parsedPooled = retrieval.parseCliArgs([
+      "all",
+      "--dataset",
+      FIXTURE,
+      "--out",
+      tempDir,
+      "--pooled",
+      "--keep-project",
+    ]);
+    expect(parsedPooled.mode).toBe("pooled");
+    expect(parsedPooled.keepProject).toBe(true);
+    expect(() =>
+      retrieval.parseCliArgs(["all", "--dataset", FIXTURE, "--out", tempDir, "--pooled=1"])
+    ).toThrow(/--pooled does not take a value/);
+
+    const keepHome = path.join(tempDir, "keep-home");
+    const keepProject = path.join(tempDir, "keep-project");
+    const keepOut = path.join(tempDir, "keep-out");
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const code = retrieval.runCli(
+      [
+        "all",
+        "--dataset",
+        FIXTURE,
+        "--home",
+        keepHome,
+        "--project",
+        keepProject,
+        "--out",
+        keepOut,
+        "--keep-project",
+      ],
+      muninn
+    );
+    expect(code).toBe(0);
+    expect(
+      fs
+        .readdirSync(path.join(keepProject, "questions"))
+        .sort()
+    ).toEqual(["q-0001", "q-0002", "q-0003"]);
+    expect(
+      fs.readdirSync(path.join(keepHome, "projects")).length
+    ).toBe(3);
   });
 
   it("rejects invalid k and missing --out with usage exit code 2", () => {
