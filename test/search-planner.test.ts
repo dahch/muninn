@@ -37,6 +37,66 @@ describe("search planner", () => {
     ]);
   });
 
+  it("normalizes case, diacritics, punctuation and one-character terms", () => {
+    expect(extractSearchTerms("What degree did I graduate with?")).toEqual([
+      "what",
+      "degree",
+      "did",
+      "graduate",
+      "with",
+    ]);
+    expect(
+      extractSearchTerms("  Nube? 'budget.' \"Canción\" (niño) a I ")
+    ).toEqual(["nube", "budget", "cancion", "nino"]);
+    expect(extractSearchTerms("Nube nube? NUBE. nübe")).toEqual(["nube"]);
+    expect(extractSearchTerms("hello,world baz—qux")).toEqual([
+      "hello",
+      "world",
+      "baz",
+      "qux",
+    ]);
+    expect(extractSearchTerms("shelter's artists' I've")).toEqual([
+      "shelter's",
+      "artists",
+      "i've",
+    ]);
+    expect(extractSearchTerms("a I x ... ?")).toEqual([]);
+  });
+
+  it("preserves emails, URLs, hashtags and underscore/hyphen identifiers", () => {
+    expect(
+      extractSearchTerms(
+        "ops@example.com https://example.com/a-b?x=1 #Release-Notes foo_bar scoped-name H&M"
+      )
+    ).toEqual([
+      "ops@example.com",
+      "https://example.com/a-b?x=1",
+      "#release-notes",
+      "foo_bar",
+      "scoped-name",
+      "h&m",
+    ]);
+    expect(
+      extractSearchTerms('"ops@example.com," (https://example.com/a).')
+    ).toEqual(["ops@example.com", "https://example.com/a"]);
+  });
+
+  it("caps extracted query terms at twelve, keeping informative terms in order", () => {
+    const terms = Array.from(
+      { length: 20 },
+      (_, index) => `t${String(index).padStart(2, "0")}`
+    );
+    expect(extractSearchTerms(terms.join(" "))).toEqual(terms.slice(-12));
+
+    const longQuestion = extractSearchTerms(
+      "How many days did it take for me to receive the new remote shutter release after I ordered it?"
+    );
+    expect(longQuestion).toHaveLength(12);
+    expect(longQuestion).toEqual(
+      expect.arrayContaining(["remote", "shutter", "release", "ordered"])
+    );
+  });
+
   it("builds an exact conjunction and a prefix-expanded disjunction", () => {
     const exact = '"session" "brief"';
     const plan = planSearchQuery("session brief", exact);
@@ -180,6 +240,26 @@ describe("tiered memory search", () => {
     expect(results).toHaveLength(2);
     expect(results[0].title).toBe("Linked decision");
     expect(results[0].entities[0]?.identifier).toBe("src/zebra.ts");
+  });
+
+  it("treats trailing punctuation like the unterminated query term", () => {
+    service.saveObservation({
+      category: "note",
+      title: "With note",
+      content: "alpha with beta budget",
+    });
+    service.saveObservation({
+      category: "note",
+      title: "Without note",
+      content: "alpha beta only",
+    });
+
+    const punctuated = service.search({ query: "with?" });
+    const plain = service.search({ query: "with" });
+    expect(plain.length).toBeGreaterThan(0);
+    expect(punctuated.map((result) => result.id)).toEqual(
+      plain.map((result) => result.id)
+    );
   });
 });
 

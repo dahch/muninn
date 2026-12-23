@@ -124,6 +124,15 @@
 
 ### Fixed
 
+- **Normalized search query terms and capped query plans at 12 terms.** `extractSearchTerms` now
+  lowercases terms, strips diacritics, normalizes edge and word-splitting punctuation/symbols while
+  preserving emails, URLs, hashtags, paths, contractions and underscore/hyphen identifiers, drops
+  empty or one-character terms, deduplicates, and caps the plan at 12 terms (keeping informative
+  trailing terms in appearance order for long queries); the existing 8-term fallback/entity/handoff
+  slices are aligned to the same 12-term cap. Queries with attached punctuation improve (e.g.
+  `with?` matches `with`); simple queries keep identical results. LongMemEval-S (500 questions,
+  per-question `k=5`, 1024 tokens) measured recall@5 0.964 (unchanged), MRR@5 0.8956 (from 0.8941)
+  and answer-term coverage 0.7001 (from 0.6833), with tokens within budget. No new dependencies.
 - **Multi-window sentence packing for `--max-tokens`.** Budgeted evidence selection now splits
   paragraphs/messages into sentences with safe separators (abbreviations, acronyms, decimals,
   URLs/emails/domains, nested fences), ranks candidate sentences by IDF-weighted query-term density
