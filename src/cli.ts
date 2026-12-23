@@ -148,7 +148,7 @@ Usage:
         [--category <cat>] [--scope project|global] [--json]
   muninn memory promote <key> [--category <cat>] [--reason <text>] [--json]
   muninn memory search <query> [--category <cat>] [--limit <n>] [--project <path>]
-        [--global] [--all-scopes] [--include-expired] [--json] [--explain]
+        [--max-tokens <n>] [--global] [--all-scopes] [--include-expired] [--json] [--explain]
         [--as-of <YYYY-MM-DD|ISO>] [--recency-half-life <days>]
         [--importance-weight <n>]
   muninn memory sync [--import] [--file <path>] [--project <path>]

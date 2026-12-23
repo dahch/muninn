@@ -594,6 +594,113 @@ describe("memory retrieval benchmark harness", () => {
     ).toBe(3);
   });
 
+  it("supports --max-tokens, reports answer presence and keeps injected tokens within budget", () => {
+    const parsed = retrieval.parseCliArgs([
+      "eval",
+      "--dataset",
+      FIXTURE,
+      "--out",
+      tempDir,
+      "--max-tokens",
+      "30",
+    ]);
+    expect(parsed.maxTokens).toBe(30);
+    expect(() =>
+      retrieval.parseCliArgs([
+        "eval",
+        "--dataset",
+        FIXTURE,
+        "--out",
+        tempDir,
+        "--max-tokens",
+        "0",
+      ])
+    ).toThrow(/--max-tokens must be a positive integer/);
+    expect(() =>
+      retrieval.parseCliArgs([
+        "eval",
+        "--dataset",
+        FIXTURE,
+        "--out",
+        tempDir,
+        "--max-tokens",
+        "abc",
+      ])
+    ).toThrow(/--max-tokens must be a positive integer/);
+
+    expect(
+      retrieval.computeAnswerPresence(
+        "My favorite color is cerulean blue.",
+        "cerulean blue"
+      )
+    ).toEqual({
+      answerStringPresent: 1,
+      answerTermPresent: 1,
+      answerTermCoverage: 1,
+    });
+    expect(
+      retrieval.computeAnswerPresence("nothing relevant here", "cerulean blue")
+    ).toEqual({
+      answerStringPresent: 0,
+      answerTermPresent: 0,
+      answerTermCoverage: 0,
+    });
+    expect(
+      retrieval.computeAnswerPresence("only blue mentioned", "cerulean blue")
+    ).toEqual({
+      answerStringPresent: 0,
+      answerTermPresent: 1,
+      answerTermCoverage: 0.5,
+    });
+
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const outDir = path.join(tempDir, "budget-out");
+    const home = path.join(tempDir, "budget-home");
+    const project = path.join(tempDir, "budget-project");
+    const code = retrieval.runCli(
+      [
+        "all",
+        "--dataset",
+        FIXTURE,
+        "--home",
+        home,
+        "--project",
+        project,
+        "--out",
+        outDir,
+        "--k",
+        "5",
+        "--max-tokens",
+        "30",
+      ],
+      muninn
+    );
+    expect(code).toBe(0);
+    const results = JSON.parse(
+      fs.readFileSync(path.join(outDir, "results.json"), "utf8")
+    );
+    expect(results.maxTokens).toBe(30);
+    expect(results.aggregate.recallAtK).toBe(1);
+    expect(results.aggregate.mrr).toBe(1);
+    expect(results.aggregate.answerStringPresence).toBe(1);
+    expect(results.aggregate.answerTermPresence).toBe(1);
+    expect(results.aggregate.answerTermCoverage).toBe(1);
+    expect(results.aggregate.injectedTokens.max).toBeLessThanOrEqual(30);
+    for (const question of results.perQuestion) {
+      expect(question.metrics.injectedTokens).toBeLessThanOrEqual(30);
+      expect(question.metrics.answerStringPresent).toBe(1);
+      expect(question.metrics.answerTermPresent).toBe(1);
+      expect(question.metrics.answerTermCoverage).toBe(1);
+    }
+    const markdown = fs.readFileSync(
+      path.join(outDir, "results.md"),
+      "utf8"
+    );
+    expect(markdown).toContain("Search evidence budget");
+    expect(markdown).toContain("Answer string presence");
+    expect(markdown).toContain("Answer term coverage");
+  });
+
   it("rejects invalid k and missing --out with usage exit code 2", () => {
     const errors: string[] = [];
     vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
@@ -614,8 +721,15 @@ describe("memory retrieval benchmark harness", () => {
         muninn
       )
     ).toBe(2);
+    expect(
+      retrieval.runCli(
+        ["eval", "--dataset", FIXTURE, "--out", tempDir, "--max-tokens", "0"],
+        muninn
+      )
+    ).toBe(2);
     expect(errors.join("\n")).toMatch(/--k must be an integer between 1 and 20/);
     expect(errors.join("\n")).toMatch(/--out <dir> is required/);
+    expect(errors.join("\n")).toMatch(/--max-tokens must be a positive integer/);
   });
 });
 

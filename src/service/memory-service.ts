@@ -6,6 +6,10 @@ import { assertDocPath } from "../util/path-safety.js";
 import { plural } from "../util/plural.js";
 import { planSearchQuery } from "./search-plan.js";
 import {
+  applySearchBudget,
+  resolveSearchMaxTokens,
+} from "./search-budget.js";
+import {
   asOfActiveClause,
   asOfExistsClause,
   observationExistsAt,
@@ -372,6 +376,9 @@ export interface SearchOptions {
   /** Override the importance weight (default 0.15). */
   importanceWeight?: number | null;
   importance_weight?: number | null;
+  /** Cap returned evidence to this many estimated tokens (`chars/4`). */
+  maxTokens?: number | null;
+  max_tokens?: number | null;
 }
 
 export interface SearchResult extends ObservationWithEntities {
@@ -390,6 +397,8 @@ export interface SearchResult extends ObservationWithEntities {
   entityBoost?: number;
   /** Present when `asOf` was requested: canonical as-of value. */
   asOf?: string;
+  /** Present when `maxTokens` was requested: whether evidence was truncated. */
+  truncated?: boolean;
 }
 
 export interface DedupEntry {
@@ -3915,7 +3924,15 @@ export class MemoryService implements IMemoryService {
       return result;
     });
 
-    return results;
+    const maxTokensRaw = options.maxTokens ?? options.max_tokens;
+    if (maxTokensRaw === undefined || maxTokensRaw === null) {
+      return results;
+    }
+    const maxTokens = resolveSearchMaxTokens(maxTokensRaw);
+    return applySearchBudget(results, {
+      query: options.query,
+      maxTokens,
+    }).results;
   }
 
   /** Resolve the SQL filters shared by every search tier. */

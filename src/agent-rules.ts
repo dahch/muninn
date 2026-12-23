@@ -26,6 +26,7 @@ export const MUNINN_RULES_BULLETS: readonly string[] = [
     "- **Consult memory and the graph before designing or re-reading code.** `muninn_search`: decisions, conventions,",
     "  past bugs. `muninn_context`: recent observations by category/topic. `muninn_code_search`: literal code.",
     "  `muninn_explore`/`muninn_graph`: structure, callers/callees, impact, affected tests. `muninn_inspect_symbol`: one symbol. Prefer them to re-reading the repo.",
+    "  Pass `maxTokens` (`--max-tokens N`) to `muninn_search`/`muninn memory search` to cap returned evidence at an estimated-token budget.",
   ].join("\n"),
   [
     "- **Save what the session settles** with `muninn_save` (valid category): conventions, decisions, constraints,",

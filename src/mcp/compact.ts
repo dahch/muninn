@@ -46,6 +46,7 @@ export interface CompactSearchResult extends CompactObservation {
   importanceBoost?: number;
   entityBoost?: number;
   asOf?: string;
+  truncated?: boolean;
 }
 
 function entityRefs(observation: ObservationWithEntities): CompactEntityRef[] {
@@ -100,6 +101,7 @@ export function compactSearchResults(
     }
     if (result.entityBoost !== undefined) compact.entityBoost = result.entityBoost;
     if (result.asOf !== undefined) compact.asOf = result.asOf;
+    if (result.truncated !== undefined) compact.truncated = result.truncated;
     return compact;
   });
 }
