@@ -54,8 +54,11 @@ aggregate metrics and per-question records; `timings.json` contains timings.
 
 Coverage is answer-term coverage (mean fraction of normalized answer terms
 present in budgeted top-5 evidence). Deltas are measured against the stated
-comparator; paired confidence intervals use 10,000 bootstrap resamples over
-questions.
+comparator. Paired confidence intervals use 10,000 bootstrap resamples over
+`questionId` with fixed seed `20261224` (resampling with replacement, 2.5th /
+97.5th percentiles, two-sided p = 2·min(P(Δ* ≤ 0), P(Δ* ≥ 0)) capped at 1).
+For the #30 comparison, the baseline artifact is the custom scorer run at
+`b=0.75`, `k1=1.2`, validated byte-exact against SQLite's built-in `bm25()`.
 
 | Stage | Commit / PR | Recall@5 | MRR@5 | Coverage@1024 | Coverage@2048 | Tokens mean/max @1024 | Delta & confidence | Notes |
 |---|---|---:|---:|---:|---:|---:|---|---|
@@ -63,7 +66,7 @@ questions.
 | Sentence packing (reverted) | `a5bf5fb` (#24), reverted `#26` / `6d5f823` | 0.964 | 0.8941 | 0.463 (raw 0.462512) | 0.590 (raw 0.589704) | 973.3 / 1019 | coverage -0.180 vs baseline (0.643 → 0.463) | **reverted** for real coverage regression |
 | Multi-window sentence packing | `a9c049a` (#27) | 0.964 | 0.8941 | 0.683 (raw 0.683057) | 0.762 (raw 0.761953) | 1007.8 / 1023 | coverage +0.0403 vs baseline; 95% CI [0.0130, 0.0679], p ≈ 0.0046, paired bootstrap 10k | windows render ` … `; @2048 0.731 → 0.762 |
 | Query-term normalization | `2b470b6` (#28) | 0.964 | 0.8956 | 0.700062 | — (measured only @1024) | 1005.0 / 1021 | coverage +0.0168 vs #27; 95% CI [0.00007, 0.0337], p ≈ 0.0498 | **marginal**: CI lower bound touches 0; document as such |
-| Observation BM25 tuning `b=0.25`, `k1=2.0` | `368bb6c` (#30) | 0.974 | 0.9064 | 0.705529 | 0.779070 | 1004.8 / 1022 | vs #28: recall +0.010, MRR +0.0108, coverage +0.0055; no CI computed | tokens max 1022 <= 1024; @2048 measured with current main (see below) |
+| Observation BM25 tuning `b=0.25`, `k1=2.0` | `368bb6c` (#30) | 0.974 | 0.9064 | 0.705529 | 0.779070 | 1004.8 / 1022 | vs #28: recall +0.010; MRR +0.0108, 95% CI [0.00313, 0.01883], p ≈ 0.0052 (W/L/T 21/3/476); coverage +0.0055 (exact +0.005467), 95% CI [-0.00688, 0.01823], p ≈ 0.3984 (W/L/T 33/16/451) | tokens max 1022 <= 1024; paired bootstrap 10k; @2048 measured with current main (see below) |
 
 ## BM25 b/k1 sweep at 1024 tokens (PR #30)
 
@@ -122,6 +125,11 @@ measured 0.762 (@2048 values; PR #28 was measured only @1024).
 - **#28 is marginal and is documented as such.** Its coverage +0.0168 vs #27
   came with 95% CI [0.00007, 0.0337] and p ≈ 0.0498; the lower bound touches
   zero.
+- **#30's MRR gain is significant, but its coverage gain is not.** Paired
+  10k bootstrap vs #28: MRR +0.0108, 95% CI [0.00313, 0.01883], p ≈ 0.0052
+  (21 improve / 3 worsen / 476 tie); answer-term coverage +0.005467, 95% CI
+  [-0.00688, 0.01823], p ≈ 0.3984 (33 improve / 16 worsen / 451 tie). The
+  coverage confidence interval crosses zero.
 - **Acceptance criteria are explicit.** Recall must not drop, coverage must not
   drop and tokens must stay within budget; MRR/coverage improvements must clear
   the confidence interval against the baseline before merging. Deltas must
