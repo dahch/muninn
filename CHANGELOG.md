@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-24
+
 ### Added
 
 - **Public benchmark documentation.** docs: benchmarks públicos — added `docs/BENCHMARKS.md` with methodology, measured results, b/k1 sweep and lessons.
@@ -184,6 +186,23 @@
   `isError: true`). Malformed `::` and placeholder `filePath` values are rejected; `normalizeSymbol`
   remains the pure parser and storage paths use `resolveSymbolForStorage`. `src/agent-rules.ts` now
   instructs agents to pass `symbols` as objects or `file::name`. No new dependencies.
+
+### Upgrading existing projects
+
+1. **Update the package.** Install the release globally with
+   `npm install -g @dahch/muninn@0.8.0`, or update the `@dahch/muninn` dependency in a
+   project-local install.
+2. **Let schema v9 migrate automatically.** The first writable open migrates an existing project
+   database to v9; `muninn doctor` also migrates an existing older file before inspecting it and
+   never creates a database. The idempotent migration adds `observations.importance` (default 3)
+   and `observations.expires_at` (NULL) while preserving existing rows, links, indexes, triggers
+   and FTS data. No manual migration step is required.
+3. **No graph re-index is required.** `INDEXER_VERSION` stays at 5, so existing code graphs remain
+   fresh. Refresh on demand with `muninn index --project .` if you want to update a project anyway.
+4. **Optional: refresh agent rules.** Run
+   `muninn setup --components rules --agent <id> --project .` to pick up the updated rules covering
+   save metadata (`importance`, `expiresAt`), conflict inspection and expiry, then restart the MCP
+   client so it reloads the `initialize` instructions.
 
 ## [0.7.0] - 2026-12-21
 
