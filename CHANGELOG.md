@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Public benchmark documentation.** docs: benchmarks públicos — added `docs/BENCHMARKS.md` with methodology, measured results, b/k1 sweep and lessons.
 - **Budgeted search evidence (`--max-tokens`).** `muninn memory search --max-tokens <N>` (and MCP
   `muninn_search` `maxTokens`/`max_tokens`) caps the evidence returned across all results to `N`
   estimated tokens (`chars/4`). Result bodies are split into paragraph/message chunks; chunks
