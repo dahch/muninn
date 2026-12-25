@@ -34,3 +34,23 @@ jobs:
 
       - name: Smoke the CLI
         run: node dist/cli.js > /dev/null
+
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Smoke the published package
+        run: npm run smoke:package
