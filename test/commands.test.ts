@@ -1178,10 +1178,15 @@ describe("CLI parser and routing edge cases", () => {
   });
 
   it("routes version aliases to the package version", async () => {
+    const pkg = JSON.parse(
+      fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    ) as { version: string };
+    expect(VERSION).toBe(pkg.version);
     for (const argv of [["--version"], ["-v"], ["version"]]) {
       logSpy.mockClear();
       await main(argv);
       expect(loggedText()).toContain(`muninn ${VERSION}`);
+      expect(loggedText()).toContain(`muninn ${pkg.version}`);
       expect(process.exitCode).toBe(0);
     }
   });

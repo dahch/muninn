@@ -13,7 +13,8 @@
  * this file is the only part of Muninn that has to be stable for other tools to
  * embed it.
  */
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { handleMcpCommand, handleMemoryCommand } from "./commands/memory.js";
 import { handleCheckCommand } from "./commands/check.js";
@@ -33,7 +34,19 @@ import { handleHooksCommand } from "./commands/hooks.js";
 import { handleTimelineCommand } from "./commands/timeline.js";
 import { handleTuiCommand } from "./commands/tui.js";
 
-export const VERSION = "0.5.0";
+function readPackageVersion(): string {
+  try {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const raw = readFileSync(join(here, "..", "package.json"), "utf8");
+    const pkg: unknown = JSON.parse(raw);
+    const version = (pkg as { version?: unknown }).version;
+    return typeof version === "string" ? version : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+export const VERSION = readPackageVersion();
 
 export interface ParsedArgs {
   [key: string]: string | boolean | undefined | string[];
