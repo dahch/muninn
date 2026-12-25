@@ -32,6 +32,14 @@ no longer used by the runner, and its archived `results/` files are unchanged.
 The harness writes additional logs (`*.prep.log`, `*.hidden.log`, `*.stderr.log`) and smoke files
 under `smoke/` when run; those and temporary isolated `HOME` directories are not versioned.
 
+## Artifacts
+
+- Per-run result JSONs are versioned in git: they are small and diffable.
+- Raw transcript NDJSON files are published as release assets; the repository only keeps a pointer
+  and this README.
+- The `.ndjson.gz` files already committed under `results-0-8-0/` (and the 0.7.0 result folders)
+  stay where they are; git history is not rewritten.
+
 ## Prerequisites
 
 - Node.js 20 or newer. The recorded runs used `v24.21.0` (Node 26 was requested but was not available
