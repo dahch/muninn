@@ -213,3 +213,63 @@ if recall and MRR look intact.
   machine load vary.
 - The custom observation BM25 scorer applies to observation search; handoff and
   code queries keep SQLite's built-in `bm25()`.
+
+## Cross-version comparison: 0.7.0 vs 0.8.0 (measured 2026-12-25)
+
+Both comparisons use clean clones of the tags (`v0.7.0` = 519e709, `v0.8.0` = 89da3c0), Node
+24.21.0, and the repository harnesses; no ranking code was modified for either arm.
+
+### Retrieval (LongMemEval-S, 500 questions, k=5)
+
+Same protocol, ingest and dataset as above (dataset sha256 `d6f21ea9…`). The 0.8.0 rounds reproduce
+the numbers documented in this file (0.705529 @1024, 0.779070 @2048, 1005/2033 tokens) and the
+@1024 run repeated byte-identically. For 0.7.0 the harness needed two adapter changes only:
+`getKernel` is guarded as unavailable (memoryKernel N/A) and category `note` is mapped to
+`discovery` (0.7.0 rejects `note`).
+
+| arm | recall@5 | MRR@5 | answer-term coverage | injected tokens/q | p50 query |
+|---|---:|---:|---:|---:|---:|
+| 0.8.0, no budget | 0.974 | 0.9064 | 0.885 | 16,779 | 93 ms |
+| 0.8.0, `--max-tokens 2048` | 0.974 | 0.9064 | 0.779 | 2,033 | 102 ms |
+| 0.8.0, `--max-tokens 1024` | 0.974 | 0.9064 | 0.706 | 1,005 | 102 ms |
+| 0.7.0, no budget (not supported) | 0.964 | 0.8941 | 0.879 | 16,121 | 13 ms |
+
+- Budgeting does not change ranking: recall@5 and MRR@5 are identical with and without the budget;
+  the cost of the budget is answer-term coverage (0.885 → 0.779 → 0.706).
+- 0.8.0 ranks better than 0.7.0 at the same token level (+1.0 pt recall@5, +1.2 pt MRR@5).
+- Session-level evidence coverage at 5 is 0.922 in all three 0.8.0 arms: the budget trims text
+  inside the returned sessions and does not drop sessions.
+- Harness baselines: full haystack dump 123,513 tokens/q, memory brief 127,182 tokens/q. The
+  2,000-token kernel is not a retrieval baseline (evidence coverage 0.032); 0.7.0 has no kernel.
+- Latency is a single-machine, single-process measurement, not a latency benchmark.
+
+### Value bench (3 tasks × 3 arms × 3 reps = 27 runs)
+
+Command Code 1.100.3 (the earlier 12-run bench used 1.99.0), `deepseek-v4.1-flash`, one mini-service repo, pre-registered hidden tests
+(15 per rep), isolated `HOME`, arms counterbalanced per rep. All 27 runs completed (no exclusions).
+
+| arm | hidden tests | input tokens (total) | output tokens (total) | wall s (total) | median turns | MCP calls (errors) |
+|---|---:|---:|---:|---:|---:|---:|
+| no Muninn | 6/45 | 1,384,957 | 46,316 | 516 | 8 | 0 (0) |
+| 0.7.0 | 32/45 | 3,772,853 | 156,566 | 1,353 | 12 | 96 (26) |
+| 0.8.0 | 35/45 | 3,381,054 | 138,017 | 1,525 | 11 | 73 (15) |
+
+By task (hidden tests passed):
+
+| task | no Muninn | 0.7.0 | 0.8.0 |
+|---|---:|---:|---:|
+| `create-expense` | 6/18 | 16/18 | 18/18 |
+| `refunds` | 0/18 | 16/18 | 17/18 |
+| `daily-report` | 0/9 | 0/9 | 0/9 |
+
+- `daily-report` fails in every arm: the pre-registered test is broken, so it does not
+  discriminate. Discriminative totals are 6/36, 32/36 and 35/36.
+- Activation: the rules block was injected and verified by sha256 per arm; all 18 Muninn runs
+  called MCP and none of the 9 control runs did.
+- Mechanism: `maxTokens` and `muninn_kernel` are documented in the 0.8.0 rules block but were used
+  in 0/9 runs (0 tool calls with `maxTokens`, 0 kernel calls), parsed from the run NDJSONs. Both
+  instructions are conditional ("when context is tight") and it never triggered, so the budget
+  feature is not what lowered the cost here.
+- Cost of memory vs no memory: 2.7× (0.7.0) and 2.4× (0.8.0) input tokens, 2.6× and 3.0× wall time.
+- Caveats: N=3, one model, one mini-repo, author-written tests; 26 and 15 MCP tool errors across
+  117 calls are counted as-is.

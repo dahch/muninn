@@ -195,25 +195,28 @@ tree-sitter pack sit on top of the same store and never change this contract.
 
 ## Does it work? (early evidence)
 
-An out-of-repo A/B experiment (`/home/dahch/muninn-value-bench`, harness and JSON results
-unversioned) ran a small expense service: 3 tasks × 2 arms × 2 reps = 12 runs, with Command Code
-(`cmd`) 1.99.0, `deepseek-v4.1-flash`, pre-registered hidden tests and an isolated `HOME`.
+An A/B experiment (harness, tasks, hidden tests and JSON results in `bench/value-ab`) ran a small
+expense service: 3 tasks × 3 arms (no Muninn, 0.7.0, 0.8.0) × 3 reps = 27 runs, with Command Code
+(`cmd`) 1.100.3, `deepseek-v4.1-flash`, pre-registered hidden tests and an isolated `HOME`.
 
-| Task | With Muninn | Without Muninn |
-|---|---|---|
-| `refunds` | 12/12 | 0/12 |
-| `create-expense` | 10/12 (amount checks 8/8) | 4/12 (amount checks 4/8) |
-| `daily-report` | Inconclusive | Inconclusive |
+| Task | 0.7.0 | 0.8.0 | No Muninn |
+|---|---:|---:|---:|
+| `refunds` | 16/18 | 17/18 | 0/18 |
+| `create-expense` | 16/18 | 18/18 | 6/18 |
+| `daily-report` (broken test) | 0/9 | 0/9 | 0/9 |
 
-`daily-report` is inconclusive because the pre-registered test was ambiguous; an auxiliary
-sign-normalized diagnostic scored 6/6 vs 0/6, but it is not the score. All 6 treatment runs used MCP
-(7–10 calls, `muninn_bootstrap` + `muninn_handoff`); 0 control runs did. Cost: roughly 2.5–3× input
-tokens and 2–3× wall time. Caveats: N=2, one model, one mini-repo, author-written tests.
+`daily-report` fails in every arm: its pre-registered test is broken and does not discriminate. All
+18 Muninn runs used MCP; 0 of 9 control runs did. The 0.8.0 rules block that documents `maxTokens`
+and `muninn_kernel` was injected (verified by sha256), but neither was used in any run (0/9): both
+are conditional ("when context is tight"), and it never triggered. Cost: roughly 2.4–2.7× input
+tokens and 2–3× wall time. The earlier 12-run bench used `cmd` 1.99.0. Caveats: N=3, one model, one mini-repo, author-written tests, plus 26
+(0.7.0) and 15 (0.8.0) MCP tool errors across 117 calls. Retrieval numbers for both versions are in
+[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
 **When not to use Muninn.** Skip it for short tasks where the activation and handoff overhead
 outweighs the benefit, and when the convention is already in the README or docs an agent reads
 directly — recall adds nothing there (see [Honest limitations](#honest-limitations)). The trade-off
-is real: roughly 2.5–3× input tokens and 2–3× wall time, so Muninn fits multi-session continuity and
+is real: roughly 2.5× input tokens and 2–3× wall time, so Muninn fits multi-session continuity and
 undocumented conventions, not every task.
 
 ## Overview

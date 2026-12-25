@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Cross-version benchmark and README evidence refresh.** docs: added the measured 0.7.0 vs 0.8.0
+  comparison (retrieval on LongMemEval-S at 500 questions and the 3-arm value bench, 27 runs) to
+  `docs/BENCHMARKS.md`; the README evidence table now shows the 0.7.0/0.8.0/no-Muninn arms and
+  points at `bench/value-ab` instead of claiming the A/B harness was unversioned.
+
 ## [0.8.0] - 2026-12-24
 
 ### Added
