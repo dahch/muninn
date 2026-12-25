@@ -1,0 +1,137 @@
+{
+  "schema": 1,
+  "runId": "daily-report-without-r0-my37e2kz-mewv",
+  "task": "daily-report",
+  "taskPrompt": "Implementa el job daily report siguiendo las convenciones del proyecto.",
+  "arm": "without",
+  "rep": 0,
+  "startedAt": "2026-12-25T16:27:01.907Z",
+  "finishedAt": "2026-12-25T16:28:52.311Z",
+  "wallMs": 110197,
+  "resultDurationMs": 109205,
+  "status": "parsed",
+  "exitCode": 0,
+  "signal": null,
+  "timedOut": false,
+  "stopReason": "end_turn",
+  "subtype": "success",
+  "modelRequested": "deepseek/deepseek-v4.1-flash",
+  "modelObserved": "deepseek/deepseek-v4.1-flash",
+  "turns": 11,
+  "usage": {
+    "inputTokens": 230348,
+    "outputTokens": 8988,
+    "cacheReadTokens": 208128,
+    "cacheWriteTokens": 0
+  },
+  "inputTokens": 230348,
+  "outputTokens": 8988,
+  "cacheReadTokens": 208128,
+  "toolCalls": {
+    "count": 14,
+    "byName": {
+      "read_file": 3,
+      "read_directory": 1,
+      "glob": 2,
+      "shell_command": 3,
+      "write_file": 2,
+      "edit_file": 3
+    }
+  },
+  "muninn": {
+    "mcpCalls": 0,
+    "toolNames": [],
+    "mcpToolCallsByName": {},
+    "completed": 0,
+    "errored": 0,
+    "bootstrap": false,
+    "bootstrapMcp": false,
+    "bootstrapCli": false,
+    "handoff": false,
+    "handoffMcp": false,
+    "handoffCli": false,
+    "cliCalls": 0,
+    "cliCommands": [],
+    "kernelToolCalls": 0,
+    "maxTokensArgCalls": 0,
+    "budgetArgCalls": 0,
+    "budgetArgs": [],
+    "cliKernelCalls": 0,
+    "cliMaxTokensCalls": 0,
+    "cliBudgetCalls": 0
+  },
+  "hiddenTests": {
+    "status": "failed",
+    "passed": 0,
+    "failed": 3,
+    "total": 3,
+    "exitCode": 1,
+    "timedOut": false,
+    "wallMs": 196,
+    "cases": [
+      {
+        "ok": false,
+        "name": "daily report uses UTC day boundaries"
+      },
+      {
+        "ok": false,
+        "name": "daily report separates totals by currency and never sums them"
+      },
+      {
+        "ok": false,
+        "name": "daily report excludes pending refunds"
+      }
+    ],
+    "logPath": "<bench>/value/results/daily-report-without-r0-my37e2kz-mewv.hidden.log"
+  },
+  "finalText": "Implementé `buildDailyReport` en `src/jobs/daily-report.js` agrupando los gastos del día por moneda, validé el parámetro `date` en `GET /reports/daily` devolviendo `400 INVALID_INPUT` si es inválido, y añadí tests en `test/daily-report.test.js`. `npm test` pasa 7/7.",
+  "eventCount": 2241,
+  "eventTypes": {
+    "run_start": 1,
+    "turn_start": 11,
+    "message_start": 11,
+    "model_request_start": 11,
+    "model_trace": 11,
+    "thinking_start": 9,
+    "thinking_delta": 1970,
+    "thinking_end": 9,
+    "text_delta": 52,
+    "message_update": 66,
+    "model_request_end": 11,
+    "message_end": 11,
+    "tool_queued": 14,
+    "tool_running": 14,
+    "tool_errored": 2,
+    "tool_completed": 12,
+    "turn_end": 11,
+    "tool_update": 14,
+    "run_end": 1
+  },
+  "malformedLines": 0,
+  "prep": {
+    "mode": "without",
+    "removed": []
+  },
+  "env": {
+    "node": "v24.21.0",
+    "platform": "linux",
+    "arch": "x64",
+    "tz": "UTC",
+    "hiddenTestTz": "America/Los_Angeles",
+    "cmdVersion": "1.100.3",
+    "model": "deepseek/deepseek-v4.1-flash",
+    "maxTurns": 40,
+    "timeoutSeconds": 600,
+    "arm": "without",
+    "muninnCli": null,
+    "muninnVersion": null,
+    "muninnCliSha256": null
+  },
+  "paths": {
+    "ndjsonPath": "<bench>/value/results/daily-report-without-r0-my37e2kz-mewv.ndjson",
+    "stderrPath": "<bench>/value/results/daily-report-without-r0-my37e2kz-mewv.stderr.log",
+    "prepLogPath": "<bench>/value/results/daily-report-without-r0-my37e2kz-mewv.prep.log",
+    "hiddenLogPath": "<bench>/value/results/daily-report-without-r0-my37e2kz-mewv.hidden.log"
+  },
+  "notes": []
+}
