@@ -273,3 +273,4 @@ By task (hidden tests passed):
 - Cost of memory vs no memory: 2.7× (0.7.0) and 2.4× (0.8.0) input tokens, 2.6× and 3.0× wall time.
 - Caveats: N=3, one model, one mini-repo, author-written tests; 26 and 15 MCP tool errors across
   117 calls are counted as-is.
+- Artifacts: [bench/value-ab/results-0-8-0/](../bench/value-ab/results-0-8-0/) (27 run JSONs, gzipped NDJSON, mechanism and verification files) and the multi-arm harness [bench/value-ab/harness/](../bench/value-ab/harness/).

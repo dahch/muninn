@@ -8,6 +8,7 @@
   comparison (retrieval on LongMemEval-S at 500 questions and the 3-arm value bench, 27 runs) to
   `docs/BENCHMARKS.md`; the README evidence table now shows the 0.7.0/0.8.0/no-Muninn arms and
   points at `bench/value-ab` instead of claiming the A/B harness was unversioned.
+- bench: three-arm value bench artifacts (27 runs) and multi-arm harness (`MUNINN_CLI_V070`/`MUNINN_CLI_V080`); README/RESULTS pointer.
 
 ## [0.8.0] - 2026-12-24
 

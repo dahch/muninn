@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -9,10 +10,39 @@ export const ROOT = path.resolve(HERE, "..");
 export const BASE_DIR = path.join(ROOT, "base");
 export const HIDDEN_DIR = path.join(ROOT, "hidden");
 export const RESULTS_DIR = path.join(ROOT, "results");
+export const SMOKE_DIR = path.join(ROOT, "smoke");
+export const DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash";
+
 export const MUNINN_CLI = process.env.MUNINN_CLI
   ? path.resolve(process.env.MUNINN_CLI)
   : path.resolve(ROOT, "..", "..", "dist", "cli.js");
-export const DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash";
+
+function requiredArmCli(envName, version) {
+  const value = process.env[envName];
+  if (!value || !fs.existsSync(path.resolve(value))) {
+    throw new Error(`${envName} must point to a built ${version} dist/cli.js`);
+  }
+  return path.resolve(value);
+}
+
+export const ARMS = {
+  without: { id: "without", muninn: false, cli: null },
+  v070: {
+    id: "v070",
+    muninn: true,
+    get cli() {
+      return requiredArmCli("MUNINN_CLI_V070", "0.7.0");
+    },
+  },
+  v080: {
+    id: "v080",
+    muninn: true,
+    get cli() {
+      return requiredArmCli("MUNINN_CLI_V080", "0.8.0");
+    },
+  },
+};
+export const ARM_IDS = ["without", "v070", "v080"];
 
 export const SEEDS = [
   {
@@ -76,6 +106,22 @@ export const TASKS = {
 
 export function nowIso() {
   return new Date().toISOString();
+}
+
+export function sha256File(file) {
+  return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
+
+export function inspectMuninnCli({ cli }) {
+  if (!cli || !fs.existsSync(cli)) throw new Error(`missing muninn CLI: ${cli}`);
+  const root = path.resolve(path.dirname(cli), "..");
+  let version = null;
+  try {
+    version = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version ?? null;
+  } catch {
+    version = null;
+  }
+  return { cli, version, sha256: sha256File(cli), root };
 }
 
 export function mkdirp(directory) {
@@ -337,10 +383,10 @@ export function cleanEnv({ copy, tempHome, shimDir = null, tz = "UTC" }) {
   return env;
 }
 
-export async function runMuninnCli({ args, cwd, env, timeoutMs = 120_000 }) {
+export async function runMuninnCli({ muninnCli, args, cwd, env, timeoutMs = 120_000 }) {
   const result = await runCaptured({
     command: process.execPath,
-    args: [MUNINN_CLI, ...args],
+    args: [muninnCli, ...args],
     cwd,
     env,
     timeoutMs,
@@ -349,12 +395,12 @@ export async function runMuninnCli({ args, cwd, env, timeoutMs = 120_000 }) {
   return requireSuccessful(result, `muninn ${args.join(" ")}`);
 }
 
-export function writeMuninnShim({ binDir }) {
+export function writeMuninnShim({ binDir, muninnCli }) {
   mkdirp(binDir);
   const quote = (value) => `'${value.replace(/'/g, `'\\''`)}'`;
   const shim = [
     "#!/bin/sh",
-    `exec ${quote(process.execPath)} ${quote(MUNINN_CLI)} "$@"`,
+    `exec ${quote(process.execPath)} ${quote(muninnCli)} "$@"`,
     "",
   ].join("\n");
   const file = path.join(binDir, "muninn");
@@ -376,11 +422,14 @@ export async function cmdVersion({ cmdPath }) {
   return result.stdout.trim().split("\n")[0] || null;
 }
 
-export async function prepareWithArm({ copy, tempHome, binDir }) {
-  const shim = writeMuninnShim({ binDir });
+export async function prepareWithArm({ copy, tempHome, binDir, arm = "with", muninnCli }) {
+  if (!muninnCli) throw new Error(`arm ${arm} requires a muninn CLI`);
+  const cliInfo = inspectMuninnCli({ cli: muninnCli });
+  const shim = writeMuninnShim({ binDir, muninnCli });
   const env = cleanEnv({ copy, tempHome, shimDir: binDir });
 
   const setup = await runMuninnCli({
+    muninnCli,
     args: ["setup", "--agent", "commandcode", "--project", ".", "--init"],
     cwd: copy,
     env,
@@ -394,8 +443,10 @@ export async function prepareWithArm({ copy, tempHome, binDir }) {
     portableMcp: path.join(tempHome, ".muninn", "mcp.json"),
   };
   const files = {};
+  const hashes = {};
   for (const [key, file] of Object.entries(expected)) {
     files[key] = fs.existsSync(file);
+    if (files[key]) hashes[key] = sha256File(file);
   }
   let projectMcp = null;
   try {
@@ -407,6 +458,7 @@ export async function prepareWithArm({ copy, tempHome, binDir }) {
   const seeds = [];
   for (const seed of SEEDS) {
     const result = await runMuninnCli({
+      muninnCli,
       args: [
         "memory",
         "save",
@@ -435,6 +487,7 @@ export async function prepareWithArm({ copy, tempHome, binDir }) {
   }
 
   const listResult = await runMuninnCli({
+    muninnCli,
     args: [
       "memory",
       "list",
@@ -469,13 +522,20 @@ export async function prepareWithArm({ copy, tempHome, binDir }) {
     JSON.stringify(seeds, null, 2),
     "=== verification ===",
     JSON.stringify(verification, null, 2),
+    "=== hashes ===",
+    JSON.stringify({ muninnCliSha256: cliInfo.sha256, ...hashes }, null, 2),
   ].join("\n");
 
   return {
     mode: "with",
+    arm,
+    muninnCli: cliInfo.cli,
+    muninnVersion: cliInfo.version,
+    muninnCliSha256: cliInfo.sha256,
     env,
     shim,
     files,
+    hashes,
     projectMcp,
     setup: {
       exitCode: setup.exitCode,
@@ -675,20 +735,62 @@ export function parseNdjson(text) {
     handoffCli: false,
     cliCalls: 0,
     cliCommands: [],
+    kernelToolCalls: 0,
+    maxTokensArgCalls: 0,
+    budgetArgCalls: 0,
+    budgetArgs: [],
+    cliKernelCalls: 0,
+    cliMaxTokensCalls: 0,
+    cliBudgetCalls: 0,
   };
 
   for (const call of normalizedToolCalls) {
     const name = call.toolName;
     toolCallsByName[name] = (toolCallsByName[name] ?? 0) + 1;
-    if (isMcpMuninn(name)) {
+    const mcpNames = [];
+    if (isMcpMuninn(name)) mcpNames.push(name);
+    if (!isMcpMuninn(name) && call.input && typeof call.input === "object") {
+      const code = call.input.code ?? call.input.script;
+      if (typeof code === "string") {
+        for (const match of code.matchAll(/mcp__muninn__[A-Za-z0-9_]+/g)) {
+          mcpNames.push(match[0]);
+        }
+      }
+    }
+    for (const mcpName of mcpNames) {
       muninn.mcpCalls += 1;
-      muninn.mcpToolCallsByName[name] = (muninn.mcpToolCallsByName[name] ?? 0) + 1;
-      if (!muninn.toolNames.includes(name)) muninn.toolNames.push(name);
-      if (name.toLowerCase().includes("bootstrap")) {
+      muninn.mcpToolCallsByName[mcpName] = (muninn.mcpToolCallsByName[mcpName] ?? 0) + 1;
+      if (!muninn.toolNames.includes(mcpName)) muninn.toolNames.push(mcpName);
+      if (mcpName.toLowerCase().includes("bootstrap")) {
         muninn.bootstrapMcp = true;
       }
-      if (name.toLowerCase().includes("handoff")) {
+      if (mcpName.toLowerCase().includes("handoff")) {
         muninn.handoffMcp = true;
+      }
+      if (/kernel/i.test(mcpName)) muninn.kernelToolCalls += 1;
+      if (call.input && typeof call.input === "object" && !Array.isArray(call.input)) {
+        for (const [key, value] of Object.entries(call.input)) {
+          if (value === undefined || value === null) continue;
+          if (/^max_?tokens$/i.test(key)) {
+            muninn.maxTokensArgCalls += 1;
+            if (muninn.budgetArgs.length < 100) {
+              muninn.budgetArgs.push({
+                tool: name,
+                arg: key,
+                value: typeof value === "string" ? truncate(value, 80) : value,
+              });
+            }
+          } else if (/^(budget|budget_?chars)$/i.test(key)) {
+            muninn.budgetArgCalls += 1;
+            if (muninn.budgetArgs.length < 100) {
+              muninn.budgetArgs.push({
+                tool: name,
+                arg: key,
+                value: typeof value === "string" ? truncate(value, 80) : value,
+              });
+            }
+          }
+        }
       }
       if (call.id && completedIds.has(call.id)) muninn.completed += 1;
       if (call.id && erroredIds.has(call.id)) muninn.errored += 1;
@@ -707,6 +809,9 @@ export function parseNdjson(text) {
         if (/\bmemory\s+handoff\b|\bend-session\b/.test(commandText)) {
           muninn.handoffCli = true;
         }
+        if (/\bmemory\s+kernel\b/.test(commandText)) muninn.cliKernelCalls += 1;
+        if (/--max-tokens\b/.test(commandText)) muninn.cliMaxTokensCalls += 1;
+        if (/--budget\b/.test(commandText)) muninn.cliBudgetCalls += 1;
       }
     }
   }
@@ -867,7 +972,7 @@ export async function runAgent({
 }
 
 export function makeRunDir(runId) {
-  const dir = path.join(os.tmpdir(), "muninn-value-bench-runs", runId);
+  const dir = path.join(os.tmpdir(), "muninn-value-ab-runs", runId);
   rmrf(dir);
   mkdirp(dir);
   return dir;

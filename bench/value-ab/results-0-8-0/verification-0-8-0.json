@@ -1,0 +1,96 @@
+{
+  "checkedAt": "2026-12-25T17:37:08.349Z",
+  "ok": true,
+  "checks": [
+    {
+      "name": "mechanism.json exists",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "table.json exists",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "table.md exists",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "27 unique bench runs (one per task×arm×rep)",
+      "ok": true,
+      "detail": "runs=27 unique=27 missing=none"
+    },
+    {
+      "name": "per-run env.muninnCli/version/sha and current results paths",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "smoke per arm passes (muninnCli, mcpCalls, no MCP errors)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "table.json nRuns=27",
+      "ok": true,
+      "detail": "nRuns=27"
+    },
+    {
+      "name": "table.json perRun=27",
+      "ok": true,
+      "detail": "perRun=27"
+    },
+    {
+      "name": "table.json includes 27 byTaskArm rows and 3 byArm rows",
+      "ok": true,
+      "detail": "byTaskArm=9 byArm=3"
+    },
+    {
+      "name": "table.json lists anomalies explicitly",
+      "ok": true,
+      "detail": "anomalies array"
+    },
+    {
+      "name": "table.json historical labeled and 12 runs",
+      "ok": true,
+      "detail": "label=bench previo 2026-12-20 (versión no verificada) nRuns=12"
+    },
+    {
+      "name": "table.json rules hashes verified for v070/v080",
+      "ok": true,
+      "detail": "rulesHashes status"
+    },
+    {
+      "name": "anomalies enumerate every non-ok/timedOut/exit!=0 run",
+      "ok": true,
+      "detail": "table=0 actual=0"
+    },
+    {
+      "name": "table.md contains historical reference label",
+      "ok": true,
+      "detail": "bench previo 2026-12-20 (versión no verificada)"
+    },
+    {
+      "name": "table.md contains mechanism and anomalies sections",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "mechanism parsed all 27 runs",
+      "ok": true,
+      "detail": "runs=27"
+    },
+    {
+      "name": "mechanism mcpCalls parity with run JSON",
+      "ok": true,
+      "detail": "parity"
+    },
+    {
+      "name": "mechanism rules v070/v080 verified",
+      "ok": true,
+      "detail": "rules status"
+    }
+  ]
+}

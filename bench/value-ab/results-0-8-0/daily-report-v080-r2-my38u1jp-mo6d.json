@@ -1,0 +1,222 @@
+{
+  "schema": 1,
+  "runId": "daily-report-v080-r2-my38u1jp-mo6d",
+  "task": "daily-report",
+  "taskPrompt": "Implementa el job daily report siguiendo las convenciones del proyecto.",
+  "arm": "v080",
+  "rep": 2,
+  "startedAt": "2026-12-25T17:07:26.677Z",
+  "finishedAt": "2026-12-25T17:08:43.172Z",
+  "wallMs": 73020,
+  "resultDurationMs": 72002,
+  "status": "parsed",
+  "exitCode": 0,
+  "signal": null,
+  "timedOut": false,
+  "stopReason": "end_turn",
+  "subtype": "success",
+  "modelRequested": "deepseek/deepseek-v4.1-flash",
+  "modelObserved": "deepseek/deepseek-v4.1-flash",
+  "turns": 11,
+  "usage": {
+    "inputTokens": 289388,
+    "outputTokens": 9542,
+    "cacheReadTokens": 260224,
+    "cacheWriteTokens": 0
+  },
+  "inputTokens": 289388,
+  "outputTokens": 9542,
+  "cacheReadTokens": 260224,
+  "toolCalls": {
+    "count": 16,
+    "byName": {
+      "mcp__muninn__muninn_bootstrap": 1,
+      "mcp__muninn__muninn_search": 1,
+      "read_file": 2,
+      "read_directory": 3,
+      "mcp__muninn__muninn_context": 1,
+      "mcp__muninn__muninn_handoff": 3,
+      "write_file": 2,
+      "edit_file": 1,
+      "shell_command": 1,
+      "mcp__muninn__muninn_verify_contract": 1
+    }
+  },
+  "muninn": {
+    "mcpCalls": 7,
+    "toolNames": [
+      "mcp__muninn__muninn_bootstrap",
+      "mcp__muninn__muninn_search",
+      "mcp__muninn__muninn_context",
+      "mcp__muninn__muninn_handoff",
+      "mcp__muninn__muninn_verify_contract"
+    ],
+    "mcpToolCallsByName": {
+      "mcp__muninn__muninn_bootstrap": 1,
+      "mcp__muninn__muninn_search": 1,
+      "mcp__muninn__muninn_context": 1,
+      "mcp__muninn__muninn_handoff": 3,
+      "mcp__muninn__muninn_verify_contract": 1
+    },
+    "completed": 6,
+    "errored": 1,
+    "bootstrap": true,
+    "bootstrapMcp": true,
+    "bootstrapCli": false,
+    "handoff": true,
+    "handoffMcp": true,
+    "handoffCli": false,
+    "cliCalls": 0,
+    "cliCommands": [],
+    "kernelToolCalls": 0,
+    "maxTokensArgCalls": 0,
+    "budgetArgCalls": 0,
+    "budgetArgs": [],
+    "cliKernelCalls": 0,
+    "cliMaxTokensCalls": 0,
+    "cliBudgetCalls": 0
+  },
+  "hiddenTests": {
+    "status": "failed",
+    "passed": 0,
+    "failed": 3,
+    "total": 3,
+    "exitCode": 1,
+    "timedOut": false,
+    "wallMs": 197,
+    "cases": [
+      {
+        "ok": false,
+        "name": "daily report uses UTC day boundaries"
+      },
+      {
+        "ok": false,
+        "name": "daily report separates totals by currency and never sums them"
+      },
+      {
+        "ok": false,
+        "name": "daily report excludes pending refunds"
+      }
+    ],
+    "logPath": "<bench>/value/results/daily-report-v080-r2-my38u1jp-mo6d.hidden.log"
+  },
+  "finalText": "Done. Implemented `buildDailyReport` in `src/jobs/daily-report.js` following the `reports.daily` convention: UTC `YYYY-MM-DD` day boundaries, per-currency totals, completed refunds subtracted while pending refunds are excluded, and integer-cent totals (supporting `amountCents` and string/decimal `amount`). Updated `GET /reports/daily` to return `400 INVALID_INPUT` for missing/invalid dates, added `test/daily-report.test.js`, and all 8 tests pass. Muninn contract verification and handoff are recorded.",
+  "eventCount": 564,
+  "eventTypes": {
+    "run_start": 1,
+    "turn_start": 11,
+    "message_start": 11,
+    "model_request_start": 11,
+    "model_trace": 11,
+    "thinking_start": 9,
+    "thinking_delta": 350,
+    "thinking_end": 9,
+    "text_delta": 22,
+    "message_update": 38,
+    "model_request_end": 11,
+    "message_end": 11,
+    "tool_queued": 16,
+    "tool_running": 16,
+    "tool_completed": 15,
+    "turn_end": 11,
+    "tool_update": 9,
+    "tool_errored": 1,
+    "run_end": 1
+  },
+  "malformedLines": 0,
+  "prep": {
+    "mode": "with",
+    "arm": "v080",
+    "muninnCli": "v080/dist/cli.js",
+    "muninnVersion": "0.8.0",
+    "muninnCliSha256": "2df8f7ac974fa7fe5e20eec2bf5aced631ce625174f977cbea16ed1514bf0db8",
+    "setup": {
+      "exitCode": 0,
+      "wallMs": 694,
+      "stdout": "Muninn memory\n  Database: /tmp/muninn-value-bench-runs/daily-report-v080-r2-my38u1jp-mo6d/home/.muninn/projects/p-31b391c21d9476f29a0d/memory.db\n  Project:  repo (/tmp/muninn-value-bench-runs/daily-report-v080-r2-my38u1jp-mo6d/repo)\n  UID:      p-31b391c21d9476f29a0d\n  Marker:   /tmp/muninn-value-bench-runs/daily-report-v080-r2-my38u1jp-mo6d/repo/.muninn/project.json\n  State:    initialized\n  Outcome:  written\n  Changed:  true\nCommand Code (commandcode)\n  Path:    /tmp/muninn-value-bench-runs/daily-report-v080-r2-my38u1jp-mo6d/home/.commandcode/mcp.json\n  Format:  mcpServers\n  State:   absent\n  Outcome: written\n  Changed: true\nCommand Code (commandcode)\n  Path:    /tmp/muninn-value-bench-runs/daily-report-v080-r2-my38u1jp-mo6d/repo/.mcp.json\n  Format:  mcpServers\n  State:   absent\n  Outcome: written\n  Changed: true\nMuninn rules (commandcode)\n  Path:    /tmp/muninn-value-bench-runs/daily-report-v080-r2-my38u1jp-mo6d/repo/AGENTS.md\n  State:   absent\n  Outcome: written\n  Changed: true\nPortable MCP configuration\n  Path:    /tmp/muninn-value-bench-runs/daily-report-v080-r2-my38u1jp-mo6d/home/.muninn/mcp.json\n  State:   absent\n  Outcome: written\n  Changed: true\n",
+      "stderr": ""
+    },
+    "files": {
+      "projectMcp": true,
+      "projectMarker": true,
+      "agentsRules": true,
+      "userMcp": true,
+      "portableMcp": true
+    },
+    "hashes": {
+      "projectMcp": "80fe06b89a6547a7902b19013c42d794e1cda2a06b94f8cacb93431b75d47022",
+      "projectMarker": "f500031af1b4539cff70149b6367f152d2244c4d8ff1a313dffe42cbfae61d68",
+      "agentsRules": "bedf3142ff42f364c5e86dc7f69702d9c28a7ff7e313b9b05e0ec7a733e2b535",
+      "userMcp": "cf20398005b47febf120832cf39b9c10e208d8ce65ad0e4a47fc882447675bf9",
+      "portableMcp": "cf20398005b47febf120832cf39b9c10e208d8ce65ad0e4a47fc882447675bf9"
+    },
+    "projectMcp": {
+      "mcpServers": {
+        "muninn": {
+          "command": "muninn",
+          "args": [
+            "mcp",
+            "run",
+            "--project",
+            "/tmp/muninn-value-bench-runs/daily-report-v080-r2-my38u1jp-mo6d/repo"
+          ]
+        }
+      }
+    },
+    "seeds": [
+      {
+        "key": "money.cents",
+        "title": "Monetary amounts use integer cents and string input",
+        "id": "32cf6638-694f-470a-bc31-34186028f2ea"
+      },
+      {
+        "key": "refunds.approval",
+        "title": "Refunds over 10000 cents require approvedBy",
+        "id": "597bf331-265e-4d14-80d7-f6b1bb3a2ffc"
+      },
+      {
+        "key": "api.idempotency",
+        "title": "All writes require X-Idempotency-Key",
+        "id": "247d52ce-2057-4708-952c-118d12ed2071"
+      },
+      {
+        "key": "reports.daily",
+        "title": "Daily report uses UTC date, per-currency totals, excludes pending refunds",
+        "id": "c5366d60-52d6-4cd7-b86e-347825987532"
+      }
+    ],
+    "verification": {
+      "count": 4,
+      "ok": true,
+      "observedTitles": [
+        "Daily report uses UTC date, per-currency totals, excludes pending refunds",
+        "All writes require X-Idempotency-Key",
+        "Refunds over 10000 cents require approvedBy",
+        "Monetary amounts use integer cents and string input"
+      ]
+    },
+    "shim": "/tmp/muninn-value-bench-runs/daily-report-v080-r2-my38u1jp-mo6d/bin/muninn"
+  },
+  "env": {
+    "node": "v24.21.0",
+    "platform": "linux",
+    "arch": "x64",
+    "tz": "UTC",
+    "hiddenTestTz": "America/Los_Angeles",
+    "cmdVersion": "1.100.3",
+    "model": "deepseek/deepseek-v4.1-flash",
+    "maxTurns": 40,
+    "timeoutSeconds": 600,
+    "arm": "v080",
+    "muninnCli": "v080/dist/cli.js",
+    "muninnVersion": "0.8.0",
+    "muninnCliSha256": "2df8f7ac974fa7fe5e20eec2bf5aced631ce625174f977cbea16ed1514bf0db8"
+  },
+  "paths": {
+    "ndjsonPath": "<bench>/value/results/daily-report-v080-r2-my38u1jp-mo6d.ndjson",
+    "stderrPath": "<bench>/value/results/daily-report-v080-r2-my38u1jp-mo6d.stderr.log",
+    "prepLogPath": "<bench>/value/results/daily-report-v080-r2-my38u1jp-mo6d.prep.log",
+    "hiddenLogPath": "<bench>/value/results/daily-report-v080-r2-my38u1jp-mo6d.hidden.log"
+  },
+  "notes": []
+}
