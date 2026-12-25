@@ -197,7 +197,7 @@ tree-sitter pack sit on top of the same store and never change this contract.
 
 An A/B experiment (harness, tasks, hidden tests and JSON results in `bench/value-ab`) ran a small
 expense service: 3 tasks × 3 arms (no Muninn, 0.7.0, 0.8.0) × 3 reps = 27 runs, with Command Code
-(`cmd`) 1.99.0, `deepseek-v4.1-flash`, pre-registered hidden tests and an isolated `HOME`.
+(`cmd`) 1.100.3, `deepseek-v4.1-flash`, pre-registered hidden tests and an isolated `HOME`.
 
 | Task | 0.7.0 | 0.8.0 | No Muninn |
 |---|---:|---:|---:|
@@ -209,7 +209,7 @@ expense service: 3 tasks × 3 arms (no Muninn, 0.7.0, 0.8.0) × 3 reps = 27 runs
 18 Muninn runs used MCP; 0 of 9 control runs did. The 0.8.0 rules block that documents `maxTokens`
 and `muninn_kernel` was injected (verified by sha256), but neither was used in any run (0/9): both
 are conditional ("when context is tight"), and it never triggered. Cost: roughly 2.4–2.7× input
-tokens and 2–3× wall time. Caveats: N=3, one model, one mini-repo, author-written tests, plus 26
+tokens and 2–3× wall time. The earlier 12-run bench used `cmd` 1.99.0. Caveats: N=3, one model, one mini-repo, author-written tests, plus 26
 (0.7.0) and 15 (0.8.0) MCP tool errors across 117 calls. Retrieval numbers for both versions are in
 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 

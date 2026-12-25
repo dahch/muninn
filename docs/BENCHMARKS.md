@@ -245,7 +245,7 @@ the numbers documented in this file (0.705529 @1024, 0.779070 @2048, 1005/2033 t
 
 ### Value bench (3 tasks × 3 arms × 3 reps = 27 runs)
 
-Command Code 1.99.0, `deepseek-v4.1-flash`, one mini-service repo, pre-registered hidden tests
+Command Code 1.100.3 (the earlier 12-run bench used 1.99.0), `deepseek-v4.1-flash`, one mini-service repo, pre-registered hidden tests
 (15 per rep), isolated `HOME`, arms counterbalanced per rep. All 27 runs completed (no exclusions).
 
 | arm | hidden tests | input tokens (total) | output tokens (total) | wall s (total) | median turns | MCP calls (errors) |
