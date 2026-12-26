@@ -30,6 +30,14 @@ export const TYPESCRIPT_REQUIRED_MESSAGE =
 const cache = new Map<string, { ts: TypeScriptModule; version: string }>();
 let lastFailureReason: string | null = null;
 
+function singleLineError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  return raw
+    .replace(/\r?\nRequire stack:[\s\S]*$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function typeScriptDisabled(): boolean {
   const value = process.env.MUNINN_TYPESCRIPT?.trim().toLowerCase();
   return value === "0" || value === "off";
@@ -51,7 +59,7 @@ function loadFromRequire(
   try {
     resolvedPath = req.resolve("typescript");
   } catch (error) {
-    lastFailureReason = `typescript could not be resolved (${source}): ${error instanceof Error ? error.message : String(error)}`;
+    lastFailureReason = `typescript could not be resolved (${source}): ${singleLineError(error)}`;
     return null;
   }
 
@@ -74,7 +82,7 @@ function loadFromRequire(
     cache.set(resolvedPath, loaded);
     return { ...loaded, resolvedPath, source };
   } catch (error) {
-    lastFailureReason = `typescript at ${resolvedPath} failed to load: ${error instanceof Error ? error.message : String(error)}`;
+    lastFailureReason = `typescript at ${resolvedPath} failed to load: ${singleLineError(error)}`;
     return null;
   }
 }
@@ -94,7 +102,7 @@ export function loadTypeScript(projectRoot?: string): LoadedTypeScript | null {
       const fromProject = loadFromRequire(projectRequire, "project");
       if (fromProject) return fromProject;
     } catch (error) {
-      lastFailureReason = `typescript could not be resolved from project ${projectRoot}: ${error instanceof Error ? error.message : String(error)}`;
+      lastFailureReason = `typescript could not be resolved from project ${projectRoot}: ${singleLineError(error)}`;
     }
   }
 
@@ -103,7 +111,7 @@ export function loadTypeScript(projectRoot?: string): LoadedTypeScript | null {
     const fromSelf = loadFromRequire(selfRequire, "self");
     if (fromSelf) return fromSelf;
   } catch (error) {
-    lastFailureReason = `typescript could not be resolved from Muninn: ${error instanceof Error ? error.message : String(error)}`;
+    lastFailureReason = `typescript could not be resolved from Muninn: ${singleLineError(error)}`;
   }
 
   return null;
@@ -112,7 +120,9 @@ export function loadTypeScript(projectRoot?: string): LoadedTypeScript | null {
 export function requireTypeScript(projectRoot?: string): TypeScriptModule {
   const loaded = loadTypeScript(projectRoot);
   if (loaded) return loaded.ts;
-  const context = lastFailureReason ? ` (${lastFailureReason})` : "";
+  const context = lastFailureReason
+    ? ` (${lastFailureReason.replace(/\s+/g, " ").trim()})`
+    : "";
   throw new Error(`${TYPESCRIPT_REQUIRED_MESSAGE}${context}`);
 }
 

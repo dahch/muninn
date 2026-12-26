@@ -155,6 +155,7 @@ describe("compiler and check CLI without TypeScript", () => {
         verifyTypeScriptContracts(tmp, ["a.ts"])
       );
       expect(error.message.startsWith(TYPESCRIPT_REQUIRED_MESSAGE)).toBe(true);
+      expect(error.message).not.toContain("\n");
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
