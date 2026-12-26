@@ -1086,6 +1086,7 @@ export async function indexProject(
     symbols: symbolCount,
     edges: edgeCount,
     preciseFiles,
+    typescriptVersion: loadedTypeScript?.version ?? null,
     skippedFiles: discovered.skipped,
     truncated: discovered.truncated,
     durationMs: Date.now() - startedAt,

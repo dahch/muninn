@@ -9,7 +9,9 @@
   startup. `muninn --version` and `muninn memory list` no longer pay the TypeScript load cost, and
   default installs stay lighter. The code graph falls back to heuristic/tree-sitter extraction when
   TypeScript is absent; `muninn check`, `muninn_verify_contract` and `muninn memory index` return an
-  actionable install error.
+  actionable install error. The `muninn index` summary exposes `typescriptVersion` and the CLI only
+  claims the Compiler API when Tier A is actually active; after installing TypeScript in an already
+  indexed project, run `muninn index --full` to re-extract TypeScript/JavaScript files.
 
 ## [0.8.1] - 2026-12-25
 

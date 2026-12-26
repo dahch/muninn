@@ -18,6 +18,9 @@ import {
 } from "../src/indexer/ast-indexer.js";
 import { verifyTypeScriptContracts } from "../src/contracts/compiler.js";
 import { handleCheckCommand } from "../src/commands/check.js";
+import { handleIndexCommand } from "../src/commands/graph.js";
+import { indexProject } from "../src/graph/index.js";
+import { MemoryService } from "../src/service/memory-service.js";
 
 const originalEnv = process.env.MUNINN_TYPESCRIPT;
 
@@ -177,6 +180,63 @@ describe("compiler and check CLI without TypeScript", () => {
         .join("\n");
       expect(output).not.toMatch(/\n\s+at\s/);
     } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("graph index TypeScript Tier A reporting", () => {
+  it("reports heuristic and install guidance when TypeScript is unavailable", async () => {
+    process.env.MUNINN_TYPESCRIPT = "0";
+    resetTypeScriptCacheForTests();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "muninn-index-no-ts-"));
+    fs.writeFileSync(
+      path.join(tmp, "a.ts"),
+      "export function alpha(): number { return 1; }\n"
+    );
+    const service = new MemoryService({ dbPath: ":memory:", projectRoot: tmp });
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      const summary = await indexProject(service, { mode: "full" });
+      expect(summary.typescriptVersion).toBeNull();
+
+      await handleIndexCommand({
+        "--project": tmp,
+        "--db": path.join(tmp, "cli.db"),
+      });
+      const output = logSpy.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(output).toContain("heuristic");
+      expect(output).toContain("npm install -D typescript");
+      expect(output).not.toContain("Compiler API");
+    } finally {
+      service.close(true);
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("reports the Compiler API when TypeScript is available", async () => {
+    delete process.env.MUNINN_TYPESCRIPT;
+    resetTypeScriptCacheForTests();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "muninn-index-ts-"));
+    fs.writeFileSync(
+      path.join(tmp, "a.ts"),
+      "export function alpha(): number { return 1; }\n"
+    );
+    const service = new MemoryService({ dbPath: ":memory:", projectRoot: tmp });
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      const summary = await indexProject(service, { mode: "full" });
+      expect(summary.typescriptVersion).toMatch(/^\d+\.\d+\./);
+
+      await handleIndexCommand({
+        "--project": tmp,
+        "--db": path.join(tmp, "cli.db"),
+      });
+      const output = logSpy.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(output).toContain("Compiler API");
+      expect(output).not.toContain("npm install -D typescript");
+    } finally {
+      service.close(true);
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });

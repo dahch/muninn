@@ -321,6 +321,11 @@ TypeScript is an optional peer dependency (`>=4.8.0`) loaded lazily on use.
   an actionable error instead of a stack trace:
   `TypeScript is required for this command. Install it in your project: npm install -D typescript`.
 
+After installing TypeScript in a project that was already indexed without it, run
+`muninn index --full` so the `.ts`/`.tsx`/`.js`/`.jsx`/`.mts`/`.cts` files are re-extracted with
+Tier A. Incremental indexing only re-parses files whose content changed, so installing the peer
+dependency does not by itself mark existing files as changed.
+
 ## CLI
 
 ```sh

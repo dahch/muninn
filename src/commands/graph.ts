@@ -157,11 +157,19 @@ export async function handleIndexCommand(
     if (summary.skippedFiles > 0) {
       console.log(`  Skipped ${plural(summary.skippedFiles, "oversized file")}.`);
     }
-    console.log(
-      summary.preciseFiles > 0
-        ? `  Engine: ${plural(summary.preciseFiles, "file")} via tree-sitter; TypeScript/JavaScript via the Compiler API`
-        : "  Engine: heuristic + Compiler API (install web-tree-sitter and @vscode/tree-sitter-wasm for Tier B)",
-    );
+    let engineLine: string;
+    if (summary.typescriptVersion) {
+      engineLine =
+        summary.preciseFiles > 0
+          ? `  Engine: ${plural(summary.preciseFiles, "file")} via tree-sitter; TypeScript/JavaScript via the Compiler API`
+          : "  Engine: heuristic + Compiler API (install web-tree-sitter and @vscode/tree-sitter-wasm for Tier B)";
+    } else {
+      engineLine =
+        summary.preciseFiles > 0
+          ? `  Engine: ${plural(summary.preciseFiles, "file")} via tree-sitter; TypeScript/JavaScript via heuristic (install \`npm install -D typescript\` for Tier A)`
+          : "  Engine: heuristic (install `npm install -D typescript` for Tier A, and web-tree-sitter + @vscode/tree-sitter-wasm for Tier B)";
+    }
+    console.log(engineLine);
     if (summary.truncated) {
       console.log(chalk.yellow("  Reached the file limit; index a subdirectory to cover the rest."));
     }
