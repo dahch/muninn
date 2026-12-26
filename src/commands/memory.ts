@@ -12,7 +12,6 @@ import {
   type SessionBriefBudget,
   type SymbolInput,
 } from "../service/memory-service.js";
-import { startMcpServer } from "../mcp/server.js";
 import { initializeProjectMemory } from "../service/project-init.js";
 import { applySearchBudget } from "../service/search-budget.js";
 import { handleHandoffCommand } from "./handoff.js";
@@ -1483,6 +1482,7 @@ export async function handleMcpCommand(
   }
 
   if (subcommand === "run") {
+    const { startMcpServer } = await import("../mcp/server.js");
     const started = await startMcpServer({
       dbPath,
       projectRoot,

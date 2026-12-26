@@ -36,6 +36,7 @@ import {
   buildServerInstructionsFromRules,
 } from "../agent-rules.js";
 import { verifyTypeScriptContracts } from "../contracts/compiler.js";
+import { TYPESCRIPT_REQUIRED_MESSAGE } from "../util/typescript.js";
 import {
   memoryDbPath,
   projectStorageDir,
@@ -1386,9 +1387,35 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
         }
         targetRoot = resolved;
       }
-      return verifyTypeScriptContracts(targetRoot, input.files ?? undefined, {
-        configFile: input.configFile ?? input.tsconfig ?? null,
-      });
+      try {
+        return verifyTypeScriptContracts(targetRoot, input.files ?? undefined, {
+          configFile: input.configFile ?? input.tsconfig ?? null,
+        });
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message.startsWith(TYPESCRIPT_REQUIRED_MESSAGE)
+        ) {
+          return {
+            valid: false,
+            errorsCount: 1,
+            diagnostics: [
+              {
+                filePath: "tsconfig.json",
+                line: 1,
+                character: 1,
+                code: "ENV",
+                category: "error" as const,
+                message: error.message,
+                environment: true,
+              },
+            ],
+            summary: { ENV: 1 },
+            truncated: false,
+          };
+        }
+        throw error;
+      }
     },
   },
   muninn_diff: {

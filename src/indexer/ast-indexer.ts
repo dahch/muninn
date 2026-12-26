@@ -1,7 +1,11 @@
 import path from "node:path";
 import fs from "node:fs";
 import crypto from "node:crypto";
-import ts from "typescript";
+import type ts from "typescript";
+import {
+  requireTypeScript,
+  type TypeScriptModule,
+} from "../util/typescript.js";
 import type {
   EntityType,
   DependencyRelationType,
@@ -89,11 +93,19 @@ export function extractAstData(
   filePath: string,
   sourceText: string
 ): AstExtractionResult {
+  return extractAstDataWithTypeScript(requireTypeScript(), filePath, sourceText);
+}
+
+function extractAstDataWithTypeScript(
+  tsModule: TypeScriptModule,
+  filePath: string,
+  sourceText: string
+): AstExtractionResult {
   const normalizedFilePath = normalizePath(filePath);
-  const sourceFile = ts.createSourceFile(
+  const sourceFile = tsModule.createSourceFile(
     normalizedFilePath,
     sourceText,
-    ts.ScriptTarget.Latest,
+    tsModule.ScriptTarget.Latest,
     false // REV-010: setParentNodes = false for low memory and high performance
   );
 
@@ -105,24 +117,24 @@ export function extractAstData(
   }
 
   function isNodeExported(node: ts.Node): boolean {
-    const flags = ts.getCombinedModifierFlags(node as ts.Declaration);
-    if ((flags & ts.ModifierFlags.Export) !== 0) {
+    const flags = tsModule.getCombinedModifierFlags(node as ts.Declaration);
+    if ((flags & tsModule.ModifierFlags.Export) !== 0) {
       return true;
     }
-    if (ts.canHaveModifiers(node)) {
-      const modifiers = ts.getModifiers(node);
+    if (tsModule.canHaveModifiers(node)) {
+      const modifiers = tsModule.getModifiers(node);
       return Boolean(
-        modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+        modifiers?.some((m) => m.kind === tsModule.SyntaxKind.ExportKeyword)
       );
     }
     return false;
   }
 
   // 1. Traverse top-level nodes for declarations and imports
-  ts.forEachChild(sourceFile, (node) => {
+  tsModule.forEachChild(sourceFile, (node) => {
     // Import declarations
-    if (ts.isImportDeclaration(node)) {
-      if (ts.isStringLiteral(node.moduleSpecifier)) {
+    if (tsModule.isImportDeclaration(node)) {
+      if (tsModule.isStringLiteral(node.moduleSpecifier)) {
         const rawSpecifier = node.moduleSpecifier.text;
         const specifier = normalizeModuleSpecifier(
           normalizedFilePath,
@@ -137,7 +149,7 @@ export function extractAstData(
         // Also record named imports
         if (
           node.importClause?.namedBindings &&
-          ts.isNamedImports(node.importClause.namedBindings)
+          tsModule.isNamedImports(node.importClause.namedBindings)
         ) {
           for (const spec of node.importClause.namedBindings.elements) {
             dependencies.push({
@@ -153,9 +165,9 @@ export function extractAstData(
 
     // Export declarations with module specifiers: export { x } from './foo.js'
     if (
-      ts.isExportDeclaration(node) &&
+      tsModule.isExportDeclaration(node) &&
       node.moduleSpecifier &&
-      ts.isStringLiteral(node.moduleSpecifier)
+      tsModule.isStringLiteral(node.moduleSpecifier)
     ) {
       const rawSpecifier = node.moduleSpecifier.text;
       const specifier = normalizeModuleSpecifier(
@@ -168,7 +180,7 @@ export function extractAstData(
         relationType: "imports",
       });
 
-      if (node.exportClause && ts.isNamedExports(node.exportClause)) {
+      if (node.exportClause && tsModule.isNamedExports(node.exportClause)) {
         for (const spec of node.exportClause.elements) {
           dependencies.push({
             sourceIdentifier: normalizedFilePath,
@@ -181,8 +193,8 @@ export function extractAstData(
     }
 
     // Top-level or exported function declarations
-    if (ts.isFunctionDeclaration(node)) {
-      if (node.name && ts.isIdentifier(node.name)) {
+    if (tsModule.isFunctionDeclaration(node)) {
+      if (node.name && tsModule.isIdentifier(node.name)) {
         const name = node.name.text;
         const identifier = `${normalizedFilePath}::${name}`;
         const isExported = isNodeExported(node);
@@ -200,14 +212,14 @@ export function extractAstData(
     }
 
     // Exported variable statements (arrow functions or function expressions)
-    if (ts.isVariableStatement(node)) {
+    if (tsModule.isVariableStatement(node)) {
       const isExported = isNodeExported(node);
       for (const decl of node.declarationList.declarations) {
         if (
-          ts.isIdentifier(decl.name) &&
+          tsModule.isIdentifier(decl.name) &&
           decl.initializer &&
-          (ts.isArrowFunction(decl.initializer) ||
-            ts.isFunctionExpression(decl.initializer))
+          (tsModule.isArrowFunction(decl.initializer) ||
+            tsModule.isFunctionExpression(decl.initializer))
         ) {
           const name = decl.name.text;
           const identifier = `${normalizedFilePath}::${name}`;
@@ -226,7 +238,7 @@ export function extractAstData(
     }
 
     // Class declarations
-    if (ts.isClassDeclaration(node)) {
+    if (tsModule.isClassDeclaration(node)) {
       const className = node.name ? node.name.text : "AnonymousClass";
       const classIdentifier = `${normalizedFilePath}::${className}`;
       const isExported = isNodeExported(node);
@@ -244,7 +256,7 @@ export function extractAstData(
       // Class heritage clauses: extends and implements
       if (node.heritageClauses) {
         for (const clause of node.heritageClauses) {
-          if (clause.token === ts.SyntaxKind.ExtendsKeyword) {
+          if (clause.token === tsModule.SyntaxKind.ExtendsKeyword) {
             for (const typeNode of clause.types) {
               const target = typeNode.expression.getText(sourceFile);
               dependencies.push({
@@ -253,7 +265,7 @@ export function extractAstData(
                 relationType: "extends",
               });
             }
-          } else if (clause.token === ts.SyntaxKind.ImplementsKeyword) {
+          } else if (clause.token === tsModule.SyntaxKind.ImplementsKeyword) {
             for (const typeNode of clause.types) {
               const target = typeNode.expression.getText(sourceFile);
               dependencies.push({
@@ -268,15 +280,15 @@ export function extractAstData(
 
       // Public class methods
       for (const member of node.members) {
-        if (ts.isMethodDeclaration(member)) {
-          if (member.name && ts.isIdentifier(member.name)) {
+        if (tsModule.isMethodDeclaration(member)) {
+          if (member.name && tsModule.isIdentifier(member.name)) {
             const methodName = member.name.text;
 
             // Check access modifiers: skip private / protected methods
             const isPrivate = member.modifiers?.some(
               (m) =>
-                m.kind === ts.SyntaxKind.PrivateKeyword ||
-                m.kind === ts.SyntaxKind.ProtectedKeyword
+                m.kind === tsModule.SyntaxKind.PrivateKeyword ||
+                m.kind === tsModule.SyntaxKind.ProtectedKeyword
             );
             if (!isPrivate && !methodName.startsWith("#")) {
               const methodIdentifier = `${normalizedFilePath}::${className}.${methodName}`;
@@ -297,7 +309,7 @@ export function extractAstData(
     }
 
     // Interface declarations
-    if (ts.isInterfaceDeclaration(node)) {
+    if (tsModule.isInterfaceDeclaration(node)) {
       const name = node.name.text;
       const identifier = `${normalizedFilePath}::${name}`;
       const isExported = isNodeExported(node);
@@ -314,7 +326,7 @@ export function extractAstData(
 
       if (node.heritageClauses) {
         for (const clause of node.heritageClauses) {
-          if (clause.token === ts.SyntaxKind.ExtendsKeyword) {
+          if (clause.token === tsModule.SyntaxKind.ExtendsKeyword) {
             for (const typeNode of clause.types) {
               const target = typeNode.expression.getText(sourceFile);
               dependencies.push({
@@ -330,7 +342,7 @@ export function extractAstData(
     }
 
     // Type Alias declarations
-    if (ts.isTypeAliasDeclaration(node)) {
+    if (tsModule.isTypeAliasDeclaration(node)) {
       const name = node.name.text;
       const identifier = `${normalizedFilePath}::${name}`;
       const isExported = isNodeExported(node);
@@ -387,6 +399,7 @@ export function indexFilesIntoMuninn(
   const db = memoryService.db;
   const project = memoryService.currentProject;
   const projectRoot = options?.projectRoot ?? project.root_path;
+  const tsModule = requireTypeScript(projectRoot);
 
   // Step 1: Read files and parse AST in-memory outside the database transaction (REV-001)
   const parsedFiles: ParsedFile[] = [];
@@ -421,7 +434,7 @@ export function indexFilesIntoMuninn(
 
       // Read content and parse AST
       const content = fs.readFileSync(absolutePath, "utf-8");
-      const ast = extractAstData(normalizedRelPath, content);
+      const ast = extractAstDataWithTypeScript(tsModule, normalizedRelPath, content);
       parsedFiles.push({
         relPath: normalizedRelPath,
         ast,

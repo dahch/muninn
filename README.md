@@ -288,6 +288,8 @@ undocumented conventions, not every task.
 - Optional: `web-tree-sitter` and `@vscode/tree-sitter-wasm` (installed as optional dependencies) for
   AST-precise extraction of non-TypeScript languages; without them the
   [heuristic engine](#how-precise-is-each-extraction-tier) is used
+- Optional: `typescript` (`>=4.8.0`, optional peer dependency) for contract verification and symbol
+  indexing; the code graph uses it when available and otherwise falls back to the heuristic
 
 ## Installation
 
@@ -305,6 +307,24 @@ npm ci
 npm run build
 node dist/cli.js memory init --project .
 ```
+
+### TypeScript (optional peer)
+
+TypeScript is an optional peer dependency (`>=4.8.0`) loaded lazily on use.
+
+- **Code graph (`muninn index` / `muninn graph`)** — uses the target project's TypeScript compiler
+  (or Muninn's own) when available for precise Tier A extraction of `.ts`, `.tsx`, `.js`, `.jsx`,
+  `.mts` and `.cts` files. Without TypeScript those files fall back to the deterministic heuristic
+  scan, or to tree-sitter when the optional tree-sitter pack is installed.
+- **Contract verification (`muninn check`, `muninn_verify_contract`) and symbol indexing
+  (`muninn memory index`)** — require TypeScript. If it is missing, the command exits cleanly with
+  an actionable error instead of a stack trace:
+  `TypeScript is required for this command. Install it in your project: npm install -D typescript`.
+
+After installing TypeScript in a project that was already indexed without it, run
+`muninn index --full` so the `.ts`/`.tsx`/`.js`/`.jsx`/`.mts`/`.cts` files are re-extracted with
+Tier A. Incremental indexing only re-parses files whose content changed, so installing the peer
+dependency does not by itself mark existing files as changed.
 
 ## CLI
 

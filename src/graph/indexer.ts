@@ -20,7 +20,8 @@ import {
   isTestFile,
   normalizePath,
 } from "./languages.js";
-import { extractFile } from "./extractor.js";
+import { extractFile, setTypeScriptModule } from "./extractor.js";
+import { loadTypeScript } from "../util/typescript.js";
 import { extractWithTreeSitter, treeSitterAvailable } from "./treesitter.js";
 import type {
   CodeEdgeKind,
@@ -401,6 +402,8 @@ export async function indexProject(
   const projectId = service.currentProject.id;
   const root = path.resolve(options.projectRoot ?? service.currentProject.root_path);
   const indexRoot = normalizePath(root);
+  const loadedTypeScript = loadTypeScript(root);
+  setTypeScriptModule(loadedTypeScript?.ts ?? null);
   const mode = options.mode ?? "changed";
   const discovered = discoverFiles(root, {
     maxFiles: options.maxFiles,
@@ -1083,6 +1086,7 @@ export async function indexProject(
     symbols: symbolCount,
     edges: edgeCount,
     preciseFiles,
+    typescriptVersion: loadedTypeScript?.version ?? null,
     skippedFiles: discovered.skipped,
     truncated: discovered.truncated,
     durationMs: Date.now() - startedAt,

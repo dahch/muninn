@@ -860,6 +860,7 @@ describe("Muninn CLI Commands & Integration", () => {
         completed = true;
       });
 
+      await new Promise((r) => setTimeout(r, 0));
       expect(startSpy).toHaveBeenCalledWith({
         dbPath,
         projectRoot: tempDir,

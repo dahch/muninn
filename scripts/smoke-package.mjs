@@ -139,6 +139,60 @@ async function smoke() {
   }
   ok("npm install of the packed tarball succeeded in a fresh consumer dir");
 
+  const consumerTypescript = path.join(consumerDir, "node_modules", "typescript");
+  if (fs.existsSync(consumerTypescript)) {
+    throw new Error(
+      "typescript must be absent after installing the packed tarball (optional peer)",
+    );
+  }
+  ok("node_modules/typescript is absent in the fresh consumer");
+
+  const installedManifestPath = path.join(
+    consumerDir,
+    "node_modules",
+    "@dahch",
+    "muninn",
+    "package.json",
+  );
+  if (!fs.existsSync(installedManifestPath)) {
+    throw new Error(`installed package manifest missing: ${installedManifestPath}`);
+  }
+  const installedManifest = JSON.parse(
+    fs.readFileSync(installedManifestPath, "utf8"),
+  );
+  if (installedManifest.dependencies?.typescript) {
+    throw new Error("installed package still declares typescript in dependencies");
+  }
+  if (installedManifest.peerDependenciesMeta?.typescript?.optional !== true) {
+    throw new Error("installed package must mark typescript as an optional peer");
+  }
+  const consumerLockPath = path.join(consumerDir, "package-lock.json");
+  if (fs.existsSync(consumerLockPath)) {
+    const consumerLock = JSON.parse(fs.readFileSync(consumerLockPath, "utf8"));
+    if (
+      consumerLock.packages &&
+      Object.prototype.hasOwnProperty.call(
+        consumerLock.packages,
+        "node_modules/typescript",
+      )
+    ) {
+      throw new Error("consumer lockfile resolved node_modules/typescript");
+    }
+  }
+  const directTreeNames = new Set([
+    ...Object.keys(installedManifest.dependencies ?? {}),
+    ...Object.keys(installedManifest.optionalDependencies ?? {}),
+    ...Object.keys(installedManifest.peerDependencies ?? {}),
+  ]);
+  if (directTreeNames.size > 10) {
+    throw new Error(
+      `installed dependency tree declares ${directTreeNames.size} packages (expected <= 10)`,
+    );
+  }
+  ok(
+    `installed dependency tree is typescript-free with ${directTreeNames.size} direct package(s) (<= 10)`,
+  );
+
   const binPath = path.join(consumerDir, "node_modules", ".bin", "muninn");
   if (!fs.existsSync(binPath)) throw new Error(`installed binary missing: ${binPath}`);
   const repoPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));

@@ -93,6 +93,8 @@ export interface IndexSummary {
   edges: number;
   /** Files parsed with tree-sitter (Tier B); the rest used the heuristic scan. */
   preciseFiles: number;
+  /** Resolved TypeScript compiler version used for Tier A, or null if unavailable. */
+  typescriptVersion: string | null;
   skippedFiles: number;
   truncated: boolean;
   durationMs: number;

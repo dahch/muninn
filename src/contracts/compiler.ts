@@ -1,7 +1,11 @@
 import path from "node:path";
 import fs from "node:fs";
 import { builtinModules } from "node:module";
-import ts from "typescript";
+import type ts from "typescript";
+import {
+  requireTypeScript,
+  type TypeScriptModule,
+} from "../util/typescript.js";
 
 export type DiagnosticCategoryName =
   | "error"
@@ -165,28 +169,60 @@ const BUILTIN_MODULE_NAMES = new Set(
 /**
  * Safe default TypeScript compiler options used when tsconfig.json is absent or invalid.
  */
-export const DEFAULT_COMPILER_OPTIONS: ts.CompilerOptions = {
-  target: ts.ScriptTarget.ES2022,
-  module: ts.ModuleKind.NodeNext,
-  moduleResolution: ts.ModuleResolutionKind.NodeNext,
-  strict: true,
-  esModuleInterop: true,
-  skipLibCheck: true,
-  allowJs: true,
-  noEmit: true,
-};
+export function defaultCompilerOptions(
+  tsModule: TypeScriptModule
+): ts.CompilerOptions {
+  return {
+    target: tsModule.ScriptTarget.ES2022,
+    module: tsModule.ModuleKind.NodeNext,
+    moduleResolution: tsModule.ModuleResolutionKind.NodeNext,
+    strict: true,
+    esModuleInterop: true,
+    skipLibCheck: true,
+    allowJs: true,
+    noEmit: true,
+  };
+}
+
+/**
+ * Backwards-compatible lazy view of `defaultCompilerOptions`.
+ *
+ * Reading any property resolves TypeScript on demand and throws the actionable
+ * "install typescript" error when it is unavailable. New code should call
+ * `defaultCompilerOptions(ts)` with an already-resolved module.
+ */
+const defaultCompilerOptionsProxy = new Proxy({} as ts.CompilerOptions, {
+  get(_target, property) {
+    return Reflect.get(defaultCompilerOptions(requireTypeScript()), property);
+  },
+  has(_target, property) {
+    return Reflect.has(defaultCompilerOptions(requireTypeScript()), property);
+  },
+  ownKeys() {
+    return Reflect.ownKeys(defaultCompilerOptions(requireTypeScript()));
+  },
+  getOwnPropertyDescriptor(_target, property) {
+    const options = defaultCompilerOptions(requireTypeScript());
+    const descriptor = Reflect.getOwnPropertyDescriptor(options, property);
+    return descriptor ? { ...descriptor, configurable: true } : undefined;
+  },
+});
+
+export const DEFAULT_COMPILER_OPTIONS: ts.CompilerOptions =
+  defaultCompilerOptionsProxy;
 
 function mapDiagnosticCategory(
-  category: ts.DiagnosticCategory
+  category: ts.DiagnosticCategory,
+  tsModule: TypeScriptModule
 ): DiagnosticCategoryName {
   switch (category) {
-    case ts.DiagnosticCategory.Error:
+    case tsModule.DiagnosticCategory.Error:
       return "error";
-    case ts.DiagnosticCategory.Warning:
+    case tsModule.DiagnosticCategory.Warning:
       return "warning";
-    case ts.DiagnosticCategory.Suggestion:
+    case tsModule.DiagnosticCategory.Suggestion:
       return "suggestion";
-    case ts.DiagnosticCategory.Message:
+    case tsModule.DiagnosticCategory.Message:
     default:
       return "message";
   }
@@ -241,9 +277,10 @@ export function formatDiagnostic(
   diagnostic: ts.Diagnostic,
   projectRoot: string
 ): FormattedDiagnostic {
-  const category = mapDiagnosticCategory(diagnostic.category);
+  const tsModule = requireTypeScript(projectRoot);
+  const category = mapDiagnosticCategory(diagnostic.category, tsModule);
   const code = `TS${diagnostic.code}`;
-  const message = ts.flattenDiagnosticMessageText(
+  const message = tsModule.flattenDiagnosticMessageText(
     diagnostic.messageText,
     "\n"
   );
@@ -298,10 +335,11 @@ export interface LoadedConfigFile {
 export function loadConfigFile(configPath: string): LoadedConfigFile {
   const resolvedPath = path.resolve(configPath);
   const configDir = path.dirname(resolvedPath);
-  const readResult = ts.readConfigFile(resolvedPath, ts.sys.readFile);
+  const tsModule = requireTypeScript(configDir);
+  const readResult = tsModule.readConfigFile(resolvedPath, tsModule.sys.readFile);
   if (readResult.error) {
     const options = {
-      ...DEFAULT_COMPILER_OPTIONS,
+      ...defaultCompilerOptions(tsModule),
       configFilePath: resolvedPath,
     } as ts.CompilerOptions;
     return {
@@ -313,15 +351,15 @@ export function loadConfigFile(configPath: string): LoadedConfigFile {
     };
   }
 
-  const parsedConfig = ts.parseJsonConfigFileContent(
+  const parsedConfig = tsModule.parseJsonConfigFileContent(
     readResult.config,
-    ts.sys,
+    tsModule.sys,
     configDir,
     undefined,
     resolvedPath
   );
   const options = {
-    ...DEFAULT_COMPILER_OPTIONS,
+    ...defaultCompilerOptions(tsModule),
     ...parsedConfig.options,
     noEmit: true,
     configFilePath: resolvedPath,
@@ -352,11 +390,12 @@ export function loadProjectConfig(projectRoot: string): {
   errors: ts.Diagnostic[];
 } {
   const resolvedRoot = path.resolve(projectRoot);
+  const tsModule = requireTypeScript(resolvedRoot);
   const configPath = path.join(resolvedRoot, "tsconfig.json");
   if (!fs.existsSync(configPath)) {
     return {
       configPath: undefined,
-      options: { ...DEFAULT_COMPILER_OPTIONS },
+      options: { ...defaultCompilerOptions(tsModule) },
       fileNames: [],
       errors: [],
     };
@@ -654,7 +693,10 @@ function buildGroups(
   return { groups: order.map((key) => groupsByPath.get(key)!) };
 }
 
-function resolveTypesForConfig(config: LoadedConfigFile): {
+function resolveTypesForConfig(
+  config: LoadedConfigFile,
+  tsModule: TypeScriptModule
+): {
   options: ts.CompilerOptions;
   missingTypes: string[];
 } {
@@ -671,11 +713,11 @@ function resolveTypesForConfig(config: LoadedConfigFile): {
   for (const name of types) {
     let resolvedFileName: string | undefined;
     try {
-      resolvedFileName = ts.resolveTypeReferenceDirective(
+      resolvedFileName = tsModule.resolveTypeReferenceDirective(
         name,
         containingFile,
         config.options,
-        ts.sys
+        tsModule.sys
       ).resolvedTypeReferenceDirective?.resolvedFileName;
     } catch {
       resolvedFileName = undefined;
@@ -726,8 +768,11 @@ function isTestRunnerModule(specifier: string): boolean {
  * TS2688; TS2304/TS2593/TS2580/TS2584/TS2591 for the named globals above; and
  * TS2307 for Node builtins or test-runner/type-only modules.
  */
-function environmentReason(diagnostic: ts.Diagnostic): string | null {
-  const message = ts.flattenDiagnosticMessageText(
+function environmentReason(
+  diagnostic: ts.Diagnostic,
+  tsModule: TypeScriptModule
+): string | null {
+  const message = tsModule.flattenDiagnosticMessageText(
     diagnostic.messageText,
     "\n"
   );
@@ -771,7 +816,8 @@ function buildEnvironmentReport(
   config: LoadedConfigFile | null,
   missingTypes: string[],
   missingNodeModules: boolean,
-  candidates: ts.Diagnostic[]
+  candidates: ts.Diagnostic[],
+  tsModule: TypeScriptModule
 ): ContractEnvironmentReport {
   const configFile = config
     ? path.relative(projectRoot, config.configPath) || config.configPath
@@ -788,7 +834,13 @@ function buildEnvironmentReport(
     parts.push("node_modules is missing under the project root.");
   }
   if (candidates.length > 0) {
-    const reasons = [...new Set(candidates.map((diagnostic) => environmentReason(diagnostic)).filter(Boolean))];
+    const reasons = [
+      ...new Set(
+        candidates
+          .map((diagnostic) => environmentReason(diagnostic, tsModule))
+          .filter(Boolean)
+      ),
+    ];
     if (reasons.length > 0) {
       parts.push(
         `Unresolved ambient references: ${reasons.slice(0, 8).join(", ")}${reasons.length > 8 ? ", …" : ""}.`
@@ -872,12 +924,13 @@ function rootNamesForGroup(
 }
 
 function dedupeDiagnostics(
-  diagnostics: ts.Diagnostic[]
+  diagnostics: ts.Diagnostic[],
+  tsModule: TypeScriptModule
 ): ts.Diagnostic[] {
   const seen = new Set<string>();
   const unique: ts.Diagnostic[] = [];
   for (const diagnostic of diagnostics) {
-    const key = `${diagnostic.file?.fileName}:${diagnostic.start}:${diagnostic.code}:${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`;
+    const key = `${diagnostic.file?.fileName}:${diagnostic.start}:${diagnostic.code}:${tsModule.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`;
     if (seen.has(key)) continue;
     seen.add(key);
     unique.push(diagnostic);
@@ -1001,6 +1054,7 @@ export function verifyTypeScriptContracts(
   options: ContractVerificationOptions = {}
 ): ContractVerificationResult {
   const resolvedRoot = path.resolve(projectRoot);
+  const tsModule = requireTypeScript(resolvedRoot);
 
   // 1. Resolve and validate target files for path traversal and missing files (SEC-001, REV-003)
   const targetResolution = resolveTargetFiles(resolvedRoot, filePaths);
@@ -1039,8 +1093,8 @@ export function verifyTypeScriptContracts(
     }
 
     const { options: effectiveOptions, missingTypes } = config
-      ? resolveTypesForConfig(config)
-      : { options: { ...DEFAULT_COMPILER_OPTIONS }, missingTypes: [] };
+      ? resolveTypesForConfig(config, tsModule)
+      : { options: { ...defaultCompilerOptions(tsModule) }, missingTypes: [] };
     const configDir = config?.configDir ?? resolvedRoot;
     const nodeModulesMissing = !hasNodeModules(configDir, resolvedRoot);
     const rootNames = rootNamesForGroup(group, resolvedRoot);
@@ -1048,14 +1102,14 @@ export function verifyTypeScriptContracts(
 
     // 4. Build the program with the config's rootNames plus the targets so
     //    ambient .d.ts files are present even when only one target is checked.
-    const program = ts.createProgram({
+    const program = tsModule.createProgram({
       rootNames,
       options: effectiveOptions,
     });
 
     const rawDiagnostics: ts.Diagnostic[] = [];
     if (group.targets.length === 0) {
-      rawDiagnostics.push(...ts.getPreEmitDiagnostics(program));
+      rawDiagnostics.push(...tsModule.getPreEmitDiagnostics(program));
     } else {
       rawDiagnostics.push(...program.getOptionsDiagnostics());
       rawDiagnostics.push(...program.getGlobalDiagnostics());
@@ -1069,13 +1123,13 @@ export function verifyTypeScriptContracts(
       }
     }
 
-    const filtered = dedupeDiagnostics(rawDiagnostics).filter((diagnostic) =>
-      keepDiagnostic(diagnostic, resolvedRoot, group.targets)
+    const filtered = dedupeDiagnostics(rawDiagnostics, tsModule).filter(
+      (diagnostic) => keepDiagnostic(diagnostic, resolvedRoot, group.targets)
     );
 
     // 5. Classify environment noise and collapse it to one actionable error.
     const environmentCandidates = filtered.filter(
-      (diagnostic) => environmentReason(diagnostic) !== null
+      (diagnostic) => environmentReason(diagnostic, tsModule) !== null
     );
     const explicitEnvironment = environmentCandidates.some((diagnostic) =>
       EXPLICIT_ENVIRONMENT_CODES.has(diagnostic.code)
@@ -1087,14 +1141,15 @@ export function verifyTypeScriptContracts(
     let kept = filtered;
     if (degraded) {
       kept = filtered.filter(
-        (diagnostic) => environmentReason(diagnostic) === null
+        (diagnostic) => environmentReason(diagnostic, tsModule) === null
       );
       const report = buildEnvironmentReport(
         resolvedRoot,
         config,
         missingTypes,
         nodeModulesMissing,
-        environmentCandidates
+        environmentCandidates,
+        tsModule
       );
       environmentReports.push(report);
       formatted.push(environmentDiagnostic(report));

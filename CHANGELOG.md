@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **TypeScript is now an optional peer dependency loaded lazily.** `typescript` moved out of
+  `dependencies` to an optional peer (`>=4.8.0`) plus a dev dependency, and is no longer imported at
+  startup. `muninn --version` and `muninn memory list` no longer pay the TypeScript load cost, and
+  default installs stay lighter. The code graph falls back to heuristic/tree-sitter extraction when
+  TypeScript is absent; `muninn check`, `muninn_verify_contract` and `muninn memory index` return an
+  actionable install error. The `muninn index` summary exposes `typescriptVersion` and the CLI only
+  claims the Compiler API when Tier A is actually active; after installing TypeScript in an already
+  indexed project, run `muninn index --full` to re-extract TypeScript/JavaScript files.
+
 ## [0.8.1] - 2026-12-25
 
 Patch release: `muninn --version` now reports the installed package version instead of a hardcoded 0.5.0, the published npm tarball is smoke-tested in CI before shipping, and the 0.7.0 vs 0.8.0 benchmark documentation and artifacts are published.
