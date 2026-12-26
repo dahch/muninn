@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-25
+
+Patch release: `muninn --version` now reports the installed package version instead of a hardcoded 0.5.0, the published npm tarball is smoke-tested in CI before shipping, and the 0.7.0 vs 0.8.0 benchmark documentation and artifacts are published.
+
 ### Changed
 
 - **Cross-version benchmark and README evidence refresh.** docs: added the measured 0.7.0 vs 0.8.0
