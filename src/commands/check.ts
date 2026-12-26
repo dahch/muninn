@@ -7,6 +7,7 @@ import {
   summarizeDiagnostics,
   verifyTypeScriptContracts,
 } from "../contracts/compiler.js";
+import { TYPESCRIPT_REQUIRED_MESSAGE } from "../util/typescript.js";
 
 export function printCheckUsage(): void {
   console.log(`muninn check — Static TypeScript execution contract verification
@@ -66,9 +67,22 @@ export async function handleCheckCommand(
   const configFile =
     typeof args["--tsconfig"] === "string" ? args["--tsconfig"] : undefined;
   const targetFiles = files.length > 0 ? files : undefined;
-  const result = verifyTypeScriptContracts(projectRoot, targetFiles, {
-    configFile,
-  });
+  let result: ReturnType<typeof verifyTypeScriptContracts>;
+  try {
+    result = verifyTypeScriptContracts(projectRoot, targetFiles, {
+      configFile,
+    });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.startsWith(TYPESCRIPT_REQUIRED_MESSAGE)
+    ) {
+      console.error(chalk.red(`Error: ${error.message}`));
+      process.exitCode = 1;
+      return;
+    }
+    throw error;
+  }
   const summary =
     result.summary ?? summarizeDiagnostics(result.diagnostics);
   const total = contractDiagnosticTotal(summary);
