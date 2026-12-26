@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-26
+
+Muninn 0.9.0 makes TypeScript an optional peer dependency loaded lazily, so default installs omit it and the code graph degrades to heuristic/tree-sitter extraction when it is absent. The CLI now dynamically imports the MCP server only for `muninn mcp`, removing the Model Context Protocol SDK and zod from the startup path, and reports actionable, single-line TypeScript/install errors. Contract checks and symbol indexing still require TypeScript in the target project, while `--version` and `memory list` stay fast.
+
 ### Changed
 
 - **TypeScript is now an optional peer dependency loaded lazily.** `typescript` moved out of
