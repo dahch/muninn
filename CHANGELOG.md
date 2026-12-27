@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-27
+
+Muninn 0.9.2 fixes the MCP tool `inputSchema` advertised by `tools/list`: fields with Zod `.default()` values are now generated in input mode so they no longer appear as required, while their defaults remain advertised. Strict clients that validate arguments against the schema no longer reject calls such as `muninn_search` with only `query` because `limit` or `detail` were missing.
+
+### Fixed
+
+- **Defaulted MCP fields are no longer advertised as required.** `z.toJSONSchema` now uses
+  `io: "input"`, so `muninn_search` requires only `query`, and `muninn_context` and
+  `muninn_handoff` advertise no required fields; `detail.default` remains `compact` and
+  `limit.default` remains `10`/`20`. This addresses schema-driven validation failures such as the
+  bench's 14 of 34 tool errors caused by missing `detail`/`limit`.
+
 ## [0.9.1] - 2026-12-26
 
 Muninn 0.9.1 moves the optional tree-sitter WASM pack to optional peer dependencies so the default install no longer downloads `web-tree-sitter` or `@vscode/tree-sitter-wasm`. The default installed tree drops from 101 to 99 packages and from 71.7 MB to 46.1 MB measured by the package smoke test (about 26 MB, roughly a third of the previous footprint). Tier B is simply not installed by default: when the two peer dependencies are absent, non-TypeScript/JavaScript files continue to use the deterministic heuristic extraction; installing both packages reactivates Tier B.
