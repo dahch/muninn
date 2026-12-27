@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-27
+
+Muninn 0.9.3 accepts the MCP argument vocabulary agents already send in value-ab runs: `muninn_handoff` accepts `action: "save"` as an alias of `checkpoint` and coerces a string `nextSteps` to a one-item array, while `muninn_search` and `muninn_context` accept boolean `detail` values (`true` -> `full`, `false` -> `compact`). These fixes address 15 of the 34 tool errors observed across the 27 value-ab 0.8.0 runs while keeping existing defaults and schemas (`muninn_search` still requires only `query`, `detail` defaults to `compact`). The agent rules now clarify that handoff `action` is optional and defaults to `checkpoint`, and that `muninn_save` is for observations, not handoffs.
+
+### Fixed
+
+- **MCP agent vocabulary compatibility.** Accept `muninn_handoff` action `save` as an alias of `checkpoint`; accept boolean `detail` (`true` = `full`, `false` = `compact`) in `muninn_search`/`muninn_context`; accept a single string for `muninn_handoff.nextSteps` and normalize it to `[string]` without breaking arrays. The schema descriptions and handoff rules bullet now state these semantics explicitly; no defaults or existing action meanings changed.
+
 ## [0.9.2] - 2026-12-27
 
 Muninn 0.9.2 fixes the MCP tool `inputSchema` advertised by `tools/list`: fields with Zod `.default()` values are now generated in input mode so they no longer appear as required, while their defaults remain advertised. Strict clients that validate arguments against the schema no longer reject calls such as `muninn_search` with only `query` because `limit` or `detail` were missing.
