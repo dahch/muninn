@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-26
+
+Muninn 0.9.1 moves the optional tree-sitter WASM pack to optional peer dependencies so the default install no longer downloads `web-tree-sitter` or `@vscode/tree-sitter-wasm`. The default installed tree drops from 101 to 99 packages and from 71.7 MB to 46.1 MB measured by the package smoke test (about 26 MB, roughly a third of the previous footprint). Tier B is simply not installed by default: when the two peer dependencies are absent, non-TypeScript/JavaScript files continue to use the deterministic heuristic extraction; installing both packages reactivates Tier B.
+
+### Changed
+
+- **Tree-sitter Tier B becomes optional peer dependencies.** `web-tree-sitter` and
+  `@vscode/tree-sitter-wasm` moved from `optionalDependencies` to optional `peerDependencies` (with
+  `peerDependenciesMeta.*.optional = true` and repo `devDependencies`), removing two packages and
+  about 26 MB from the default install (101 -> 99 packages; 71.7 MB -> 46.1 MB measured). Tier B
+  is no longer installed by default; with it absent, non-TypeScript/JavaScript extraction uses the
+  deterministic heuristic, and installing both peer dependencies reactivates Tier B.
+
 ## [0.9.0] - 2026-12-26
 
 Muninn 0.9.0 makes TypeScript an optional peer dependency loaded lazily, so default installs omit it and the code graph degrades to heuristic/tree-sitter extraction when it is absent. The CLI now dynamically imports the MCP server only for `muninn mcp`, removing the Model Context Protocol SDK and zod from the startup path, and reports actionable, single-line TypeScript/install errors. Contract checks and symbol indexing still require TypeScript in the target project, while `--version` and `memory list` stay fast.
