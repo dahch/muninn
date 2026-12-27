@@ -65,7 +65,9 @@ export const MUNINN_RULES_BULLETS: readonly string[] = [
   ].join("\n"),
   [
     "- **Hand off before finishing.** Call `muninn_handoff` with the goal, current state, next steps and open",
-    "  questions. This is required: it lets a later session start without re-reading the project. Use action",
+    "  questions; `action` is optional and defaults to `checkpoint` (pass it only for",
+    "  `list`/`search`/`history`/`show`/`get`/`close`/`end`). `muninn_save` is for observations, not the",
+    "  handoff. This is required: it lets a later session start without re-reading the project. Use action",
     "  `list` or `search` to recover earlier handoffs after one is superseded or closed. For unattended",
     "  sessions run `muninn handoff auto [--transcript <path>]` or install the Claude SessionEnd hook with",
     "  `muninn hooks install --agent claude --auto-handoff`.",
