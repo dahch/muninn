@@ -507,13 +507,13 @@ export async function indexProject(
     ctimeMs: number;
     extracted: ExtractedFile;
   }> = [];
-  const preciseAvailable = await treeSitterAvailable();
+  const preciseAvailable = await treeSitterAvailable(root);
   let preciseFiles = 0;
   for (const file of toParse) {
     const content = file.content;
     try {
       const precise = preciseAvailable
-        ? await extractWithTreeSitter(file.relativePath, content)
+        ? await extractWithTreeSitter(file.relativePath, content, root)
         : null;
       if (precise) preciseFiles += 1;
       parsed.push({

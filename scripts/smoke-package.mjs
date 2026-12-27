@@ -147,6 +147,40 @@ async function smoke() {
   }
   ok("node_modules/typescript is absent in the fresh consumer");
 
+  const consumerTreesitter = path.join(consumerDir, "node_modules", "web-tree-sitter");
+  if (fs.existsSync(consumerTreesitter)) {
+    throw new Error(
+      "web-tree-sitter must be absent after installing the packed tarball (optional peer)",
+    );
+  }
+  ok("node_modules/web-tree-sitter is absent in the fresh consumer");
+
+  const consumerWasm = path.join(
+    consumerDir,
+    "node_modules",
+    "@vscode",
+    "tree-sitter-wasm",
+  );
+  if (fs.existsSync(consumerWasm)) {
+    throw new Error(
+      "@vscode/tree-sitter-wasm must be absent after installing the packed tarball (optional peer)",
+    );
+  }
+  ok("node_modules/@vscode/tree-sitter-wasm is absent in the fresh consumer");
+
+  const consumerMcpSdk = path.join(
+    consumerDir,
+    "node_modules",
+    "@modelcontextprotocol",
+    "sdk",
+  );
+  if (!fs.existsSync(consumerMcpSdk)) {
+    throw new Error(
+      "@modelcontextprotocol/sdk must remain present in the fresh consumer",
+    );
+  }
+  ok("node_modules/@modelcontextprotocol/sdk is present in the fresh consumer");
+
   const installedManifestPath = path.join(
     consumerDir,
     "node_modules",
@@ -166,19 +200,60 @@ async function smoke() {
   if (installedManifest.peerDependenciesMeta?.typescript?.optional !== true) {
     throw new Error("installed package must mark typescript as an optional peer");
   }
-  const consumerLockPath = path.join(consumerDir, "package-lock.json");
-  if (fs.existsSync(consumerLockPath)) {
-    const consumerLock = JSON.parse(fs.readFileSync(consumerLockPath, "utf8"));
-    if (
-      consumerLock.packages &&
-      Object.prototype.hasOwnProperty.call(
-        consumerLock.packages,
-        "node_modules/typescript",
-      )
-    ) {
-      throw new Error("consumer lockfile resolved node_modules/typescript");
+  for (const dep of ["web-tree-sitter", "@vscode/tree-sitter-wasm"]) {
+    if (installedManifest.dependencies?.[dep] || installedManifest.optionalDependencies?.[dep]) {
+      throw new Error(
+        `installed package still declares ${dep} in default install dependencies`,
+      );
+    }
+    if (!installedManifest.peerDependencies?.[dep]) {
+      throw new Error(`installed package must declare ${dep} as a peer dependency`);
+    }
+    if (installedManifest.peerDependenciesMeta?.[dep]?.optional !== true) {
+      throw new Error(`installed package must mark ${dep} as an optional peer`);
     }
   }
+  const consumerLockPath = path.join(consumerDir, "package-lock.json");
+  if (!fs.existsSync(consumerLockPath)) {
+    throw new Error(`consumer lockfile missing: ${consumerLockPath}`);
+  }
+  const consumerLock = JSON.parse(fs.readFileSync(consumerLockPath, "utf8"));
+  for (const forbidden of [
+    "node_modules/typescript",
+    "node_modules/web-tree-sitter",
+    "node_modules/@vscode/tree-sitter-wasm",
+  ]) {
+    if (
+      consumerLock.packages &&
+      Object.prototype.hasOwnProperty.call(consumerLock.packages, forbidden)
+    ) {
+      throw new Error(`consumer lockfile resolved ${forbidden}`);
+    }
+  }
+  const installedPackages = Object.keys(consumerLock.packages ?? {}).filter(
+    (key) => key.startsWith("node_modules/"),
+  ).length;
+  const installedBytes = walkFiles(path.join(consumerDir, "node_modules")).reduce(
+    (total, file) => total + fs.statSync(file).size,
+    0,
+  );
+  const installedMB = installedBytes / (1024 * 1024);
+  console.log(
+    `  installed tree: ${installedPackages} packages, ${installedMB.toFixed(1)} MB`,
+  );
+  if (installedPackages > 99) {
+    throw new Error(
+      `installed tree has ${installedPackages} packages (expected <= 99)`,
+    );
+  }
+  if (installedMB > 60) {
+    throw new Error(
+      `installed tree is ${installedMB.toFixed(1)} MB (expected <= 60 MB)`,
+    );
+  }
+  ok(
+    `installed tree has ${installedPackages} packages / ${installedMB.toFixed(1)} MB (<= 99 packages, <= 60 MB)`,
+  );
   const directTreeNames = new Set([
     ...Object.keys(installedManifest.dependencies ?? {}),
     ...Object.keys(installedManifest.optionalDependencies ?? {}),
@@ -190,7 +265,7 @@ async function smoke() {
     );
   }
   ok(
-    `installed dependency tree is typescript-free with ${directTreeNames.size} direct package(s) (<= 10)`,
+    `installed dependency tree omits TypeScript/tree-sitter peers with ${directTreeNames.size} direct package(s) (<= 10)`,
   );
 
   const binPath = path.join(consumerDir, "node_modules", ".bin", "muninn");
