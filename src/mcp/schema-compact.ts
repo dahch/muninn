@@ -156,5 +156,11 @@ export function compactToolSchema(
     }
     result[key] = walk(value, key);
   }
+  if (
+    schema.type === "object" &&
+    !Object.prototype.hasOwnProperty.call(result, "required")
+  ) {
+    result.required = [];
+  }
   return result;
 }

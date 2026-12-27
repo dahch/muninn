@@ -189,6 +189,43 @@ describe("Muninn MCP Server (Model Context Protocol)", () => {
       expect(verifyTool.inputSchema.properties).toHaveProperty("projectRoot");
       expect(verifyTool.inputSchema.properties).toHaveProperty("project_root");
     });
+
+    it("advertises input-mode required fields and preserves defaults", async () => {
+      const response = await client.listTools();
+
+      const searchTool = response.tools.find(
+        (t) => t.name === "muninn_search"
+      )!;
+      expect(searchTool.inputSchema.required).toEqual(["query"]);
+      expect(searchTool.inputSchema.properties).toMatchObject({
+        detail: { default: "compact" },
+        limit: { default: 10 },
+      });
+
+      const contextTool = response.tools.find(
+        (t) => t.name === "muninn_context"
+      )!;
+      expect(contextTool.inputSchema.required).toEqual([]);
+      expect(contextTool.inputSchema.properties).toMatchObject({
+        detail: { default: "compact" },
+        limit: { default: 20 },
+      });
+
+      const handoffTool = response.tools.find(
+        (t) => t.name === "muninn_handoff"
+      )!;
+      expect(handoffTool.inputSchema.required).toEqual([]);
+      expect(handoffTool.inputSchema.properties).toMatchObject({
+        action: { default: "checkpoint" },
+      });
+
+      const callResult = (await client.callTool({
+        name: "muninn_search",
+        arguments: { query: "only-query" },
+      })) as { content: Array<{ type: string; text: string }>; isError?: boolean };
+      expect(callResult.isError).toBeFalsy();
+      expect(callResult.content[0]?.text ?? "").not.toContain("Validation error");
+    });
   });
 
   describe("muninn_save Execution (AC-8.2)", () => {
