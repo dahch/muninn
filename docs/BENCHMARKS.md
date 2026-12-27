@@ -274,3 +274,16 @@ By task (hidden tests passed):
 - Caveats: N=3, one model, one mini-repo, author-written tests; 26 and 15 MCP tool errors across
   117 calls are counted as-is.
 - Artifacts: [bench/value-ab/results-0-8-0/](../bench/value-ab/results-0-8-0/) (27 run JSONs, gzipped NDJSON, mechanism and verification files) and the multi-arm harness [bench/value-ab/harness/](../bench/value-ab/harness/).
+
+#### Input-alias evidence (0.9.3)
+
+From the 27 value-ab 0.8.0 runs above:
+
+| Alias justified for 0.9.3 | Tool errors |
+|---|---:|
+| `muninn_handoff.action: "save"` | 12 (8 direct, 4 inside codemode) |
+| boolean `detail` in `muninn_search`/`muninn_context` | 2 |
+| string `nextSteps` in `muninn_handoff` | 1 |
+| **Total contract errors** | **15 of 34** |
+
+The other 19 of the 34 `tool_errored` calls are 14 phantom-required schema errors already fixed in 0.9.2 and 5 environment/agent errors. Any future input alias needs the same measured evidence (see the invariant in [`AGENTS.md`](../AGENTS.md)).
