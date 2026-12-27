@@ -721,8 +721,23 @@ export function parseNdjson(text) {
   }
 
   const toolCallsByName = {};
+  // Attribution and argument caveats:
+  // - Filtering by toolName alone undercounts because codemode wraps MCP calls
+  //   inside call.input.code/script (filtrar por toolName subcuenta; los args
+  //   dentro de codemode no se pueden parsear). mcpCallsFromToolName and
+  //   mcpCallsFromCodemode separate both attribution paths; mcpCalls stays
+  //   their sum.
+  // - Arguments written inside a codemode script are not visible in call.input,
+  //   so maxTokensArgCalls / budgetArgCalls only see direct call arguments. The
+  //   *MentionsInCodemode counters are a documented regex heuristic over the
+  //   script text.
+  // - The regex over code counts every literal mention, so a script naming the
+  //   same tool twice counts twice; this legacy behavior is intentionally not
+  //   deduplicated here.
   const muninn = {
     mcpCalls: 0,
+    mcpCallsFromToolName: 0,
+    mcpCallsFromCodemode: 0,
     toolNames: [],
     mcpToolCallsByName: {},
     completed: 0,
@@ -737,7 +752,9 @@ export function parseNdjson(text) {
     cliCommands: [],
     kernelToolCalls: 0,
     maxTokensArgCalls: 0,
+    maxTokensArgMentionsInCodemode: 0,
     budgetArgCalls: 0,
+    budgetArgMentionsInCodemode: 0,
     budgetArgs: [],
     cliKernelCalls: 0,
     cliMaxTokensCalls: 0,
@@ -747,18 +764,25 @@ export function parseNdjson(text) {
   for (const call of normalizedToolCalls) {
     const name = call.toolName;
     toolCallsByName[name] = (toolCallsByName[name] ?? 0) + 1;
+    const directMcp = isMcpMuninn(name);
     const mcpNames = [];
-    if (isMcpMuninn(name)) mcpNames.push(name);
-    if (!isMcpMuninn(name) && call.input && typeof call.input === "object") {
+    if (directMcp) mcpNames.push(name);
+    if (!directMcp && call.input && typeof call.input === "object") {
       const code = call.input.code ?? call.input.script;
       if (typeof code === "string") {
         for (const match of code.matchAll(/mcp__muninn__[A-Za-z0-9_]+/g)) {
           mcpNames.push(match[0]);
         }
+        muninn.maxTokensArgMentionsInCodemode +=
+          code.match(/max_?tokens/gi)?.length ?? 0;
+        muninn.budgetArgMentionsInCodemode +=
+          code.match(/\bbudget(_?chars)?\b/gi)?.length ?? 0;
       }
     }
     for (const mcpName of mcpNames) {
       muninn.mcpCalls += 1;
+      if (directMcp) muninn.mcpCallsFromToolName += 1;
+      else muninn.mcpCallsFromCodemode += 1;
       muninn.mcpToolCallsByName[mcpName] = (muninn.mcpToolCallsByName[mcpName] ?? 0) + 1;
       if (!muninn.toolNames.includes(mcpName)) muninn.toolNames.push(mcpName);
       if (mcpName.toLowerCase().includes("bootstrap")) {

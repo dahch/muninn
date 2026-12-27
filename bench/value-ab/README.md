@@ -40,6 +40,18 @@ under `smoke/` when run; those and temporary isolated `HOME` directories are not
 - The `.ndjson.gz` files already committed under `results-0-8-0/` (and the 0.7.0 result folders)
   stay where they are; git history is not rewritten.
 
+## Metrics caveats
+
+- **Codemode wraps MCP calls.** `parseNdjson` attributes direct `mcp__muninn__*` tool calls to
+  `mcpCallsFromToolName` and references found inside `tool_input.code`/`script` to
+  `mcpCallsFromCodemode`; `mcpCalls` remains their sum. Do not filter adoption metrics by
+  `toolName` alone — that misses every Muninn call made from a codemode script.
+- **Arguments inside codemode are not visible.** A `maxTokens` or `budget` written inside a script
+  cannot be parsed from `call.input`, so `maxTokensArgCalls`/`budgetArgCalls` only cover direct
+  arguments. The heuristic mention counters `maxTokensArgMentionsInCodemode` and
+  `budgetArgMentionsInCodemode` count those script mentions without pretending they are parsed
+  arguments.
+
 ## Prerequisites
 
 - Node.js 20 or newer. The recorded runs used `v24.21.0` (Node 26 was requested but was not available

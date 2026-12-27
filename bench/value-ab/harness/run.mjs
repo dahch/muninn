@@ -494,6 +494,8 @@ async function bench(options, { cmdPath, cmdVer }) {
         toolCalls: { count: 0, byName: {} },
         muninn: {
           mcpCalls: 0,
+          mcpCallsFromToolName: 0,
+          mcpCallsFromCodemode: 0,
           toolNames: [],
           mcpToolCallsByName: {},
           completed: 0,
@@ -508,7 +510,9 @@ async function bench(options, { cmdPath, cmdVer }) {
           cliCommands: [],
           kernelToolCalls: 0,
           maxTokensArgCalls: 0,
+          maxTokensArgMentionsInCodemode: 0,
           budgetArgCalls: 0,
+          budgetArgMentionsInCodemode: 0,
           budgetArgs: [],
           cliKernelCalls: 0,
           cliMaxTokensCalls: 0,
