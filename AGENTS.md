@@ -105,6 +105,10 @@ for the staged setup scope.
   descriptions, and release notes are written in English. Conversation with the maintainer stays in the
   maintainer's language; this rule governs repository artifacts only.
 - Update [`CHANGELOG.md`](./CHANGELOG.md) under `Unreleased` for user-visible changes.
+- **Input aliases are evidence-based.** Accepting a vocabulary alias (e.g. `action: "save"` for
+  `checkpoint`, `detail: true` for `"full"`) is permanent API surface: it must be paid for by measured
+  bench errors, and the count goes in the code comment and in `docs/BENCHMARKS.md`. No alias without
+  evidence; don't grow a dialect.
 
 <!-- muninn:rules:start -->
 ## Muninn project memory

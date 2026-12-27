@@ -105,6 +105,9 @@ export const CategorySchema = z
 /**
  * Zod schema for muninn_save tool arguments.
  */
+// Evidence-based input alias (see AGENTS.md Invariants): 2
+// "detail: Invalid option" errors for boolean detail across the 27 value-ab
+// 0.8.0 runs (bench/value-ab/results-0-8-0).
 const DetailSchema = z
   .union([z.enum(["compact", "full"]), z.boolean()])
   .nullish()
@@ -660,6 +663,9 @@ const HandoffNextStepsSchema = z
   .nullish();
 
 export const MuninnHandoffSchema = z.object({
+  // Evidence-based input alias (see AGENTS.md Invariants): 12
+  // "action: Invalid option" errors for action:"save" across the 27 value-ab
+  // 0.8.0 runs (8 direct + 4 inside codemode; bench/value-ab/results-0-8-0).
   action: z
     .enum([
       "checkpoint",
