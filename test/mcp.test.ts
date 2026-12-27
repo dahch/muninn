@@ -228,6 +228,165 @@ describe("Muninn MCP Server (Model Context Protocol)", () => {
     });
   });
 
+  describe("MCP agent vocabulary aliases", () => {
+    it("accepts muninn_handoff action save as alias of checkpoint and persists it", async () => {
+      const saveResult = (await client.callTool({
+        name: "muninn_handoff",
+        arguments: {
+          action: "save",
+          goal: "Ship 0.9.3",
+          state: "in progress",
+        },
+      })) as { content: Array<{ type: string; text: string }>; isError?: boolean };
+      expect(saveResult.isError).toBeFalsy();
+      const saved = JSON.parse(saveResult.content[0].text);
+      expect(saved.handoff.goal).toBe("Ship 0.9.3");
+      expect(saved.handoff.state).toBe("in progress");
+      expect(service.getActiveHandoff()?.id).toBe(saved.handoff.id);
+
+      const checkpointResult = (await client.callTool({
+        name: "muninn_handoff",
+        arguments: {
+          action: "checkpoint",
+          goal: "Checkpoint goal",
+          state: "Checkpoint state",
+        },
+      })) as { content: Array<{ type: string; text: string }>; isError?: boolean };
+      expect(checkpointResult.isError).toBeFalsy();
+      const checkpoint = JSON.parse(checkpointResult.content[0].text);
+      expect(checkpoint.handoff.goal).toBe("Checkpoint goal");
+      expect(Object.keys(checkpoint.handoff).sort()).toEqual(
+        Object.keys(saved.handoff).sort()
+      );
+    });
+
+    it("coerces handoff nextSteps string to a single-item array without breaking arrays", async () => {
+      const stringResult = (await client.callTool({
+        name: "muninn_handoff",
+        arguments: {
+          action: "save",
+          goal: "Next steps string",
+          state: "testing",
+          nextSteps: "Run the new suite",
+        },
+      })) as { content: Array<{ type: string; text: string }>; isError?: boolean };
+      expect(stringResult.isError).toBeFalsy();
+      const stringData = JSON.parse(stringResult.content[0].text);
+      expect(stringData.handoff.next_steps).toEqual(["Run the new suite"]);
+      expect(service.getActiveHandoff()?.next_steps).toEqual([
+        "Run the new suite",
+      ]);
+
+      const arrayResult = (await client.callTool({
+        name: "muninn_handoff",
+        arguments: {
+          action: "save",
+          goal: "Next steps array",
+          state: "testing",
+          nextSteps: ["One", "Two"],
+        },
+      })) as { content: Array<{ type: string; text: string }>; isError?: boolean };
+      expect(arrayResult.isError).toBeFalsy();
+      const arrayData = JSON.parse(arrayResult.content[0].text);
+      expect(arrayData.handoff.next_steps).toEqual(["One", "Two"]);
+    });
+
+    it("accepts boolean detail in search/context and matches full/compact strings", async () => {
+      const content =
+        "SQLite Write-Ahead Logging keeps readers and writers concurrent. ".repeat(8);
+      service.saveObservation({
+        category: "decision",
+        title: "Use SQLite WAL mode",
+        content,
+        topicKey: "database-wal",
+      });
+
+      const call = async (
+        name: string,
+        args: Record<string, unknown>
+      ): Promise<unknown> => {
+        const result = (await client.callTool({ name, arguments: args })) as {
+          content: Array<{ type: string; text: string }>;
+          isError?: boolean;
+        };
+        expect(result.isError).toBeFalsy();
+        return JSON.parse(result.content[0].text);
+      };
+
+      const withoutClockNoise = (value: unknown): unknown =>
+        JSON.parse(
+          JSON.stringify(value, (key, val) =>
+            key === "score" || key === "rank" || key === "recencyFactor"
+              ? undefined
+              : val
+          )
+        );
+
+      const searchFull = await call("muninn_search", {
+        query: "WAL",
+        detail: "full",
+      });
+      const searchTrue = await call("muninn_search", {
+        query: "WAL",
+        detail: true,
+      });
+      expect(withoutClockNoise(searchTrue)).toEqual(
+        withoutClockNoise(searchFull)
+      );
+
+      const searchCompact = await call("muninn_search", {
+        query: "WAL",
+        detail: "compact",
+      });
+      const searchFalse = await call("muninn_search", {
+        query: "WAL",
+        detail: false,
+      });
+      expect(withoutClockNoise(searchFalse)).toEqual(
+        withoutClockNoise(searchCompact)
+      );
+      expect(withoutClockNoise(searchTrue)).not.toEqual(
+        withoutClockNoise(searchCompact)
+      );
+
+      const contextFull = await call("muninn_context", { detail: "full" });
+      const contextTrue = await call("muninn_context", { detail: true });
+      expect(withoutClockNoise(contextTrue)).toEqual(
+        withoutClockNoise(contextFull)
+      );
+
+      const contextCompact = await call("muninn_context", {
+        detail: "compact",
+      });
+      const contextFalse = await call("muninn_context", { detail: false });
+      expect(withoutClockNoise(contextFalse)).toEqual(
+        withoutClockNoise(contextCompact)
+      );
+    });
+
+    it("keeps tools/list required query and detail default while advertising boolean detail", async () => {
+      const response = await client.listTools();
+      const searchTool = response.tools.find(
+        (t) => t.name === "muninn_search"
+      )!;
+      expect(searchTool.inputSchema.required).toEqual(["query"]);
+      expect(searchTool.inputSchema.properties.detail).toMatchObject({
+        default: "compact",
+      });
+      expect(JSON.stringify(searchTool.inputSchema.properties.detail)).toContain(
+        '"boolean"'
+      );
+
+      const contextTool = response.tools.find(
+        (t) => t.name === "muninn_context"
+      )!;
+      expect(contextTool.inputSchema.required).toEqual([]);
+      expect(contextTool.inputSchema.properties.detail).toMatchObject({
+        default: "compact",
+      });
+    });
+  });
+
   describe("muninn_save Execution (AC-8.2)", () => {
     it("creates an observation with string and object symbols and returns JSON content", async () => {
       const callResult = (await client.callTool({

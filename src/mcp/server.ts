@@ -106,12 +106,20 @@ export const CategorySchema = z
  * Zod schema for muninn_save tool arguments.
  */
 const DetailSchema = z
-  .enum(["compact", "full"])
+  .union([z.enum(["compact", "full"]), z.boolean()])
   .nullish()
   .default("compact")
   .describe(
-    "Response shape: compact returns identity, rank and a short excerpt; full returns the whole observation body (default compact)"
+    "Response shape: compact returns identity, rank and a short excerpt; full returns the whole observation body. Accepts true (full) or false (compact); default compact"
   );
+
+function normalizeDetail(
+  detail: string | boolean | null | undefined
+): "compact" | "full" {
+  if (detail === true) return "full";
+  if (detail === false) return "compact";
+  return detail === "full" ? "full" : "compact";
+}
 
 export const MuninnSaveSchema = z.object({
   category: CategorySchema,
@@ -643,10 +651,19 @@ export type MuninnKernelInput = z.infer<typeof MuninnKernelSchema>;
 /**
  * Zod schema for muninn_handoff tool arguments.
  */
+const HandoffNextStepsSchema = z
+  .union([
+    z.array(z.string().trim().min(1).max(2_000)).max(50),
+    z.string().trim().min(1).max(2_000),
+  ])
+  .transform((value) => (Array.isArray(value) ? value : [value]))
+  .nullish();
+
 export const MuninnHandoffSchema = z.object({
   action: z
     .enum([
       "checkpoint",
+      "save",
       "end",
       "status",
       "close",
@@ -659,7 +676,7 @@ export const MuninnHandoffSchema = z.object({
     .nullish()
     .default("checkpoint")
     .describe(
-      "checkpoint/end save, status reads active, list/history/search/show/get recover the thread, close retires the active one"
+      "checkpoint/save/end save (save is an alias of checkpoint), status reads active, list/history/search/show/get recover the thread, close retires the active one"
     ),
   goal: z
     .string()
@@ -702,16 +719,12 @@ export const MuninnHandoffSchema = z.object({
     .max(50)
     .nullish()
     .describe("Questions the next session must answer (snake_case)"),
-  nextSteps: z
-    .array(z.string().trim().min(1).max(2_000))
-    .max(50)
-    .nullish()
-    .describe("Ordered next steps for the next session"),
-  next_steps: z
-    .array(z.string().trim().min(1).max(2_000))
-    .max(50)
-    .nullish()
-    .describe("Ordered next steps for the next session (snake_case)"),
+  nextSteps: HandoffNextStepsSchema.describe(
+    "Ordered next steps for the next session (array or single string)"
+  ),
+  next_steps: HandoffNextStepsSchema.describe(
+    "Ordered next steps for the next session (snake_case; array or single string)"
+  ),
   decisions: z
     .array(z.string().trim().min(1).max(200))
     .max(100)
@@ -1015,7 +1028,7 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
     schema: MuninnSearchSchema,
     handler: (service, input) => {
       const results = service.search(input);
-      if ((input.detail ?? "compact") === "full") return results;
+      if (normalizeDetail(input.detail) === "full") return results;
       return compactSearchResults(results, extractSearchTerms(input.query));
     },
   },
@@ -1026,7 +1039,7 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
     schema: MuninnContextSchema,
     handler: (service, input) => {
       const observations = service.getContext(input);
-      if ((input.detail ?? "compact") === "full") return observations;
+      if (normalizeDetail(input.detail) === "full") return observations;
       return observations.map((observation) =>
         compactObservation(observation, [])
       );
@@ -1110,7 +1123,8 @@ export const TOOL_REGISTRY: Record<string, ToolDefinition> = {
       "Save, read, search, list history or close the session handoff.",
     schema: MuninnHandoffSchema,
     handler: (service, input) => {
-      const action = input.action ?? "checkpoint";
+      const rawAction = input.action ?? "checkpoint";
+      const action = rawAction === "save" ? "checkpoint" : rawAction;
       const projectId =
         input.projectId?.trim() || input.project_id?.trim() || undefined;
       const allProjects = input.allProjects ?? input.all_projects ?? undefined;
