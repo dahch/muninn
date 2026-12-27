@@ -56,9 +56,9 @@ These are useful extras, but dispensable: the core works with MCP + CLI.
 
 - **`muninn check`** (and the `muninn_verify_contract` MCP tool) — TypeScript contract verification.
 - **The TUI (`muninn tui`)** — terminal auditing and inspection of memory, history and timeline.
-- **The optional tree-sitter pack** (`web-tree-sitter` + `@vscode/tree-sitter-wasm`) — AST-precise
-  extraction for languages beyond TypeScript/JavaScript; without it the deterministic heuristic
-  engine runs.
+- **The optional tree-sitter pack** (`web-tree-sitter` + `@vscode/tree-sitter-wasm`, optional peer
+  dependencies) — AST-precise extraction for languages beyond TypeScript/JavaScript; without it the
+  deterministic heuristic engine runs.
 
 ## Quick Start in 5 minutes
 
@@ -250,8 +250,9 @@ undocumented conventions, not every task.
   edges between them, with line spans, signatures and confidence. Test files are flagged, so
   `muninn_graph tests <file>` reports the tests affected by a change. TypeScript and
   JavaScript are parsed with the Compiler API; other languages use optional tree-sitter WASM
-  grammars (Python, Go, Rust, Java, C, C++, C#, Ruby, PHP, Bash) when `web-tree-sitter` and
-  `@vscode/tree-sitter-wasm` are installed, Terraform/HCL, YAML, Dockerfile and Makefile use
+  grammars (Python, Go, Rust, Java, C, C++, C#, Ruby, PHP, Bash) when the optional peer dependencies
+  `web-tree-sitter` and `@vscode/tree-sitter-wasm` are installed, Terraform/HCL, YAML, Dockerfile
+  and Makefile use
   dependency-free structural parsers, and a deterministic heuristic scan covers the rest — so no
   project is a blank graph and the index never requires the optional pack. Indexing is incremental
   and content-addressed.
@@ -285,8 +286,8 @@ undocumented conventions, not every task.
 - Node.js 20 or newer (the published package also runs under Bun)
 - A C/C++ toolchain for `better-sqlite3`'s native module when a prebuilt binary is unavailable
 - Git only if you want repository discovery and sanitized remote metadata; Muninn works outside a repository
-- Optional: `web-tree-sitter` and `@vscode/tree-sitter-wasm` (installed as optional dependencies) for
-  AST-precise extraction of non-TypeScript languages; without them the
+- Optional: `web-tree-sitter` and `@vscode/tree-sitter-wasm` (optional peer dependencies; install
+  both to enable Tier B) for AST-precise extraction of non-TypeScript languages; without them the
   [heuristic engine](#how-precise-is-each-extraction-tier) is used
 - Optional: `typescript` (`>=4.8.0`, optional peer dependency) for contract verification and symbol
   indexing; the code graph uses it when available and otherwise falls back to the heuristic
@@ -298,6 +299,11 @@ npm install -g @dahch/muninn     # CLI + MCP server
 # or as a library
 npm install @dahch/muninn
 ```
+
+The default install no longer pulls the optional tree-sitter WASM pack (`web-tree-sitter` and
+`@vscode/tree-sitter-wasm`, about 26.6 MB across two packages and roughly 32% of the previous
+install), keeping the default footprint lower. Install both optional peer dependencies only when
+you want Tier B AST extraction for non-TypeScript languages.
 
 The [Quick Start](#quick-start-in-5-minutes) covers a global install end to end. From a checkout,
 install the locked dependencies, build and initialize memory for this repository:
@@ -315,7 +321,7 @@ TypeScript is an optional peer dependency (`>=4.8.0`) loaded lazily on use.
 - **Code graph (`muninn index` / `muninn graph`)** — uses the target project's TypeScript compiler
   (or Muninn's own) when available for precise Tier A extraction of `.ts`, `.tsx`, `.js`, `.jsx`,
   `.mts` and `.cts` files. Without TypeScript those files fall back to the deterministic heuristic
-  scan, or to tree-sitter when the optional tree-sitter pack is installed.
+  scan, or to tree-sitter when the optional tree-sitter peer dependencies are installed.
 - **Contract verification (`muninn check`, `muninn_verify_contract`) and symbol indexing
   (`muninn memory index`)** — require TypeScript. If it is missing, the command exits cleanly with
   an actionable error instead of a stack trace:
@@ -751,10 +757,11 @@ In practice:
 
 If exact bodies, call receivers and docstrings matter for Python, Rust, Go or another supported
 language (Python, Go, Rust, Java, Kotlin, C, C++, C#, Ruby, PHP, Swift, Dart, Scala, Lua, Bash,
-SQL, Vue/Svelte/Astro), add the local pack — still no network at runtime:
+SQL, Vue/Svelte/Astro), add the optional tree-sitter peer dependencies locally — still no network at
+runtime:
 
 ```sh
-npm install --save-optional web-tree-sitter @vscode/tree-sitter-wasm
+npm install web-tree-sitter @vscode/tree-sitter-wasm
 muninn index --full
 ```
 

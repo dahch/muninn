@@ -8,6 +8,7 @@
  */
 import path from "node:path";
 import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import {
   detectLanguage,
   normalizePath,
@@ -149,58 +150,113 @@ const CONFIG: Record<string, LanguageConfig> = {
   },
 };
 
-let initPromise: Promise<boolean> | null = null;
-let parserClass: any = null;
-const languageCache = new Map<string, Promise<any>>();
-let wasmDirCache: string | null | undefined;
+interface TreeSitterResolution {
+  moduleUrl: string | null;
+  wasmDir: string | null;
+}
 
-function resolveWasmDir(): string | null {
-  if (wasmDirCache !== undefined) return wasmDirCache;
-  try {
-    const require = createRequire(import.meta.url);
-    // The package main is `wasm/tree-sitter.js`, so its directory holds the grammars.
-    wasmDirCache = path.dirname(require.resolve("@vscode/tree-sitter-wasm"));
-  } catch {
-    wasmDirCache = null;
+const resolutionCache = new Map<string, TreeSitterResolution>();
+const parserInitCache = new Map<string, Promise<any | null>>();
+const languageCache = new Map<string, Promise<any | null>>();
+
+function resolveTreeSitter(projectRoot?: string): TreeSitterResolution {
+  const cacheKey = projectRoot ? path.resolve(projectRoot) : "";
+  const cached = resolutionCache.get(cacheKey);
+  if (cached) return cached;
+
+  let projectRequire: NodeRequire | null = null;
+  if (projectRoot) {
+    try {
+      projectRequire = createRequire(
+        path.join(path.resolve(projectRoot), "package.json")
+      );
+    } catch {
+      projectRequire = null;
+    }
   }
-  return wasmDirCache;
+  const selfRequire = createRequire(import.meta.url);
+  const resolveFirst = (specifier: string): string | null => {
+    if (projectRequire) {
+      try {
+        return projectRequire.resolve(specifier);
+      } catch {
+        // Fall back to Muninn's own resolution context.
+      }
+    }
+    try {
+      return selfRequire.resolve(specifier);
+    } catch {
+      return null;
+    }
+  };
+
+  const modulePath = resolveFirst("web-tree-sitter");
+  const wasmEntry = resolveFirst("@vscode/tree-sitter-wasm");
+  const resolution: TreeSitterResolution = {
+    moduleUrl: modulePath ? pathToFileURL(modulePath).href : null,
+    wasmDir: wasmEntry ? path.dirname(wasmEntry) : null,
+  };
+  resolutionCache.set(cacheKey, resolution);
+  return resolution;
+}
+
+function resolveWasmDir(projectRoot?: string): string | null {
+  return resolveTreeSitter(projectRoot).wasmDir;
 }
 
 export function treeSitterEnabled(): boolean {
   return process.env.MUNINN_TREESITTER !== "0" && process.env.MUNINN_TREESITTER !== "false";
 }
 
-export async function treeSitterAvailable(): Promise<boolean> {
-  if (!treeSitterEnabled()) return false;
-  if (initPromise) return initPromise;
-  initPromise = (async () => {
-    if (resolveWasmDir() === null) return false;
-    try {
-      const mod: any = await import("web-tree-sitter");
-      await mod.Parser.init();
-      parserClass = mod.Parser;
-      return true;
-    } catch {
-      return false;
-    }
-  })();
-  return initPromise;
+async function prepareParser(projectRoot?: string): Promise<any | null> {
+  if (!treeSitterEnabled()) return null;
+  if (resolveWasmDir(projectRoot) === null) return null;
+  const resolution = resolveTreeSitter(projectRoot);
+  if (!resolution.moduleUrl) return null;
+  const cacheKey = `${resolution.moduleUrl}|${resolution.wasmDir}`;
+  let init = parserInitCache.get(cacheKey);
+  if (!init) {
+    init = (async () => {
+      try {
+        const mod: any = await import(resolution.moduleUrl!);
+        const Parser = mod.Parser ?? mod.default?.Parser;
+        if (!Parser) return null;
+        await Parser.init();
+        return Parser;
+      } catch {
+        return null;
+      }
+    })();
+    parserInitCache.set(cacheKey, init);
+  }
+  return init;
 }
 
-async function getLanguage(wasm: string): Promise<any | null> {
-  const cached = languageCache.get(wasm);
+export async function treeSitterAvailable(projectRoot?: string): Promise<boolean> {
+  return (await prepareParser(projectRoot)) !== null;
+}
+
+async function getLanguage(
+  wasm: string,
+  projectRoot?: string
+): Promise<any | null> {
+  const resolution = resolveTreeSitter(projectRoot);
+  if (!resolution.moduleUrl || !resolution.wasmDir) return null;
+  const grammarPath = path.join(resolution.wasmDir, wasm);
+  const cacheKey = `${resolution.moduleUrl}|${grammarPath}`;
+  const cached = languageCache.get(cacheKey);
   if (cached) return cached;
-  const dir = resolveWasmDir();
-  if (!dir) return null;
   const promise = (async () => {
     try {
-      const mod: any = await import("web-tree-sitter");
-      return await mod.Language.load(path.join(dir, wasm));
+      const mod: any = await import(resolution.moduleUrl!);
+      const Language = mod.Language ?? mod.default?.Language;
+      if (!Language) return null;
+      return await Language.load(grammarPath);
     } catch {
       return null;
     }
   })();
-  languageCache.set(wasm, promise);
+  languageCache.set(cacheKey, promise);
   return promise;
 }
 
@@ -292,16 +348,18 @@ function calleeName(node: any, language: string): string | null {
 
 export async function extractWithTreeSitter(
   filePath: string,
-  source: string
+  source: string,
+  projectRoot?: string
 ): Promise<ExtractedFile | null> {
-  if (!(await treeSitterAvailable())) return null;
+  const parserClass = await prepareParser(projectRoot);
+  if (!parserClass) return null;
   const detected = detectLanguage(filePath);
   if (!detected) return null;
   const language: string = detected;
   const config = CONFIG[language];
   if (!config) return null;
-  const grammar = await getLanguage(config.wasm);
-  if (!grammar || !parserClass) return null;
+  const grammar = await getLanguage(config.wasm, projectRoot);
+  if (!grammar) return null;
 
   let tree: any;
   try {

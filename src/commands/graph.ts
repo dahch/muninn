@@ -162,12 +162,12 @@ export async function handleIndexCommand(
       engineLine =
         summary.preciseFiles > 0
           ? `  Engine: ${plural(summary.preciseFiles, "file")} via tree-sitter; TypeScript/JavaScript via the Compiler API`
-          : "  Engine: heuristic + Compiler API (install web-tree-sitter and @vscode/tree-sitter-wasm for Tier B)";
+          : "  Engine: heuristic + Compiler API (install `web-tree-sitter` and `@vscode/tree-sitter-wasm` for Tier B)";
     } else {
       engineLine =
         summary.preciseFiles > 0
           ? `  Engine: ${plural(summary.preciseFiles, "file")} via tree-sitter; TypeScript/JavaScript via heuristic (install \`npm install -D typescript\` for Tier A)`
-          : "  Engine: heuristic (install `npm install -D typescript` for Tier A, and web-tree-sitter + @vscode/tree-sitter-wasm for Tier B)";
+          : "  Engine: heuristic (install `npm install -D typescript` for Tier A, and `web-tree-sitter` + `@vscode/tree-sitter-wasm` for Tier B)";
     }
     console.log(engineLine);
     if (summary.truncated) {
