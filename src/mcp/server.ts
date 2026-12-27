@@ -1441,7 +1441,10 @@ export const MUNINN_TOOLS: Tool[] = Object.values(TOOL_REGISTRY).map(
     name: tool.name,
     description: tool.description,
     inputSchema: compactToolSchema(
-      z.toJSONSchema(tool.schema, { unrepresentable: "any" }) as Record<string, unknown>,
+      z.toJSONSchema(tool.schema, {
+        unrepresentable: "any",
+        io: "input",
+      }) as Record<string, unknown>,
       tool.name
     ) as Tool["inputSchema"],
   })
